@@ -4,6 +4,7 @@ import { AppShell } from "@/components/app-shell";
 import { Chip, TabRow } from "@/components/labs/shared";
 import { Button } from "@/components/ui/button";
 import { StemEngine } from "@/lib/spark/stem-engine";
+import { droppedStemFiles, pickedStemFiles, type StemFile } from "@/lib/spark/stem-files";
 import {
   STEM_DEFS,
   STEM_IDS,
@@ -115,19 +116,19 @@ export function StemLab() {
     else engine.applyMix(mixRef.current);
   };
 
-  const ingest = async (files: File[]) => {
-    const audio = files.filter((f) => AUDIO_EXT.test(f.name) && f.size > 0);
-    if (!audio.length) {
-      setNotice("No audio files there. Stems are wav, mp3, ogg or flac files.");
-      return;
-    }
+  const ingest = async (source: StemFile[] | Promise<StemFile[]>) => {
     setBusy(true);
     const notes: string[] = [];
     try {
-      const paths = audio.map((f) => f.webkitRelativePath || f.name);
-      const classified = classifyStemFiles(paths);
+      const files = await source;
+      const audio = files.filter(({ file }) => AUDIO_EXT.test(file.name) && file.size > 0);
+      if (!audio.length) {
+        setNotice("No audio files found. Choose a folder containing WAV, MP3, OGG or FLAC stems.");
+        return;
+      }
+      const classified = classifyStemFiles(audio.map(({ path }) => path));
       if (classified.song) setSong(classified.song);
-      const byPath = new Map(audio.map((f, i) => [paths[i], f] as const));
+      const byPath = new Map(audio.map(({ path, file }) => [path, file]));
       const matched = classified.files.filter((f) => f.stem);
       const unmatched = classified.files.filter((f) => !f.stem);
       for (const f of matched) {
@@ -157,6 +158,8 @@ export function StemLab() {
         notes.push(`${now.length} stem${now.length === 1 ? "" : "s"} loaded.`);
       }
       setNotice(notes.length ? notes.join(" ") : null);
+    } catch {
+      setNotice("Could not read those files. Try Add a folder or select the stem files individually.");
     } finally {
       setBusy(false);
     }
@@ -236,7 +239,7 @@ export function StemLab() {
             onDrop={(e) => {
               e.preventDefault();
               setDragOver(false);
-              void ingest([...e.dataTransfer.files]);
+              if (!busy) void ingest(droppedStemFiles(e.dataTransfer));
             }}
             className={cn(
               "rounded-xl border border-dashed p-5 text-center transition-colors",
@@ -273,7 +276,7 @@ export function StemLab() {
               multiple
               className="hidden"
               onChange={(e) => {
-                if (e.target.files) void ingest([...e.target.files]);
+                if (e.target.files) void ingest(pickedStemFiles(e.target.files));
                 e.target.value = "";
               }}
             />
@@ -286,7 +289,7 @@ export function StemLab() {
                 el?.setAttribute("webkitdirectory", "");
               }}
               onChange={(e) => {
-                if (e.target.files) void ingest([...e.target.files]);
+                if (e.target.files) void ingest(pickedStemFiles(e.target.files));
                 e.target.value = "";
               }}
             />

@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const url = new URL("/learn", process.argv[2] ?? "http://127.0.0.1:8083").href;
+const key = "sparksuite.learning.v1";
+const browser = await chromium.launch({ headless: true });
+try {
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    window.addEventListener("storage", (event) => {
+      if (window.deferLearningStorageEvents && event.key === "sparksuite.learning.v1") {
+        event.stopImmediatePropagation();
+      }
+    });
+  });
+  const [guitar, piano] = await Promise.all([context.newPage(), context.newPage()]);
+  const start = (page) => page.getByRole("button", { name: "Start learning", exact: true });
+  const instrument = (page) => page.getByRole("combobox", { name: "Learning instrument" });
+  for (const page of [guitar, piano]) {
+    await page.goto(url);
+    await start(page).waitFor();
+  }
+
+  await start(guitar).click();
+  await guitar.getByRole("button", { name: "Let me try it", exact: true }).click();
+  await guitar.waitForFunction((key) =>
+    JSON.parse(localStorage.getItem(key))?.records["guitar-first-sound"]?.step === 1, key);
+  await instrument(piano).selectOption("piano");
+  await start(piano).click();
+  await piano.waitForFunction((key) => {
+    const data = JSON.parse(localStorage.getItem(key));
+    return data?.records["piano-find-c"]?.step === 0 && data.records["guitar-first-sound"]?.step === 1;
+  }, key);
+  // A remote change is visible to the mounted tab without reloading the document.
+  await instrument(guitar).selectOption("piano");
+  await guitar.getByRole("button", { name: "Let me try it", exact: true }).waitFor();
+
+  // Queue two UI actions behind the same origin-wide lock, then let both save.
+  await instrument(guitar).selectOption("bass");
+  await instrument(piano).selectOption("violin");
+  await guitar.evaluate((key) => new Promise((acquired) => {
+    void navigator.locks.request(key, () => new Promise((release) => {
+      window.releaseLearningTestLock = release;
+      acquired();
+    }));
+  }), key);
+  await Promise.all([start(guitar).click(), start(piano).click()]);
+  const before = await guitar.evaluate((key) => JSON.parse(localStorage.getItem(key)).active, key);
+  assert.deepEqual(Object.keys(before).sort(), ["guitar", "piano"]);
+  await guitar.evaluate(() => window.releaseLearningTestLock());
+  await guitar.waitForFunction((key) => {
+    const data = JSON.parse(localStorage.getItem(key));
+    return ["guitar", "piano", "bass", "violin"].every((id) => data?.records[data.active[id]]);
+  }, key);
+
+  // Failure to save in one tab must retain its actions while the other tab adds progress.
+  await guitar.evaluate((key) => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key) throw new DOMException("Quota", "QuotaExceededError");
+      return write.call(this, name, value);
+    };
+    window.restoreLearningTestStorage = () => { Storage.prototype.setItem = write; };
+  }, key);
+  await guitar.getByRole("button", { name: "Let me try it", exact: true }).click();
+  await guitar.getByText("This browser could not save your learning.", { exact: false }).waitFor();
+  await piano.getByRole("button", { name: "Let me try it", exact: true }).click();
+  await guitar.waitForFunction((key) => {
+    const data = JSON.parse(localStorage.getItem(key));
+    return data.records[data.active.violin].step === 1;
+  }, key);
+  await guitar.evaluate(() => window.restoreLearningTestStorage());
+  await guitar.getByRole("button", { name: "Continue this lesson", exact: true }).click();
+  await guitar.getByRole("button", { name: "I tried it", exact: true }).click();
+  await guitar.waitForFunction((key) => {
+    const data = JSON.parse(localStorage.getItem(key));
+    return data.records[data.active.bass].step === 2 && data.records[data.active.violin].step === 1;
+  }, key);
+
+  await piano.evaluate((key) => localStorage.removeItem(key), key);
+  await start(guitar).waitFor();
+  await start(guitar).click();
+  await guitar.waitForFunction((key) => {
+    const data = JSON.parse(localStorage.getItem(key));
+    return Object.keys(data?.records ?? {}).length === 1 && data.active.bass;
+  }, key);
+
+  // A frozen tab can miss the event while still displaying an old step.
+  await guitar.getByRole("button", { name: "Let me try it", exact: true }).waitFor();
+  await guitar.evaluate(() => { window.deferLearningStorageEvents = true; });
+  await piano.evaluate((key) => localStorage.removeItem(key), key);
+  await guitar.getByRole("button", { name: "Let me try it", exact: true }).click();
+  await start(guitar).waitFor();
+  assert.equal(await guitar.evaluate((key) => localStorage.getItem(key), key), null);
+  console.log("Cross-tab learning updates, contention, write recovery and removal passed.");
+} finally {
+  await browser.close();
+}

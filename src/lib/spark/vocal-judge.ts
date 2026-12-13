@@ -24,28 +24,22 @@ export function pitchWithinTolerance(
   return Number.isFinite(cents) && Math.abs(cents) <= toleranceCents;
 }
 
-/**
- * Accumulates one hold cue's verdict from the pitch tracker's samples.
- *
- * The judged span runs from `startMs` to `endMs` (the caller shaves a short
- * attack grace off the front and a frame off the back). The tracker reports
- * at its own throttled cadence (~50 ms); silence produces no sample at all.
- * The hold passes when BOTH:
- *   - at least half the samples inside the span are within
- *     VOCAL_CENTS_TOLERANCE of the target, and
- *   - an in-tune sample lands in the final quarter of the span — the singer
- *     was still holding the pitch near the end, not just at the start.
- * So a hold sustained for the full window passes, one dropped halfway fails
- * on the second condition however clean it started, and a mostly-off-pitch
- * hold fails on the first. No samples at all (silence) fails.
- */
+// The tracker produces a pitch roughly every 50 ms. A reading can account for
+// up to one such interval on either side, including at the cue boundaries.
+const SAMPLE_REACH_MS = 50;
+
+/** Allow a short breath, require the target pitch for half the judged time,
+ * and check that the singer is still on pitch during the final quarter. */
 export class VocalHoldJudge {
   readonly expectedMidi: number;
   readonly startMs: number;
   readonly endMs: number;
   private sampleCount = 0;
   private inTuneCount = 0;
+  private lastVoicedMs: number | null = null;
   private lastInTuneMs = Number.NEGATIVE_INFINITY;
+  private voicedMs = 0;
+  private inTuneMs = 0;
 
   constructor(expectedMidi: number, startMs: number, endMs: number) {
     this.expectedMidi = expectedMidi;
@@ -54,10 +48,22 @@ export class VocalHoldJudge {
   }
 
   observe(nowMs: number, frequencyHz: number | null): void {
-    if (nowMs < this.startMs || nowMs > this.endMs) return;
+    if (!Number.isFinite(nowMs) || nowMs < this.startMs || nowMs > this.endMs) return;
     if (frequencyHz === null || !Number.isFinite(frequencyHz) || frequencyHz <= 0) return;
+    if (this.lastVoicedMs !== null && nowMs <= this.lastVoicedMs) return;
+    const inTune = pitchWithinTolerance(frequencyHz, this.expectedMidi);
+    // Split the interval at its midpoint. Across a long gap, credit only
+    // the time close to each measured pitch.
+    const previousShare =
+      this.lastVoicedMs === null ? 0 : Math.min(SAMPLE_REACH_MS, (nowMs - this.lastVoicedMs) / 2);
+    const currentShare =
+      this.lastVoicedMs === null ? Math.min(SAMPLE_REACH_MS, nowMs - this.startMs) : previousShare;
+    this.voicedMs += previousShare + currentShare;
+    if (this.lastInTuneMs === this.lastVoicedMs) this.inTuneMs += previousShare;
+    if (inTune) this.inTuneMs += currentShare;
+    this.lastVoicedMs = nowMs;
     this.sampleCount++;
-    if (pitchWithinTolerance(frequencyHz, this.expectedMidi)) {
+    if (inTune) {
       this.inTuneCount++;
       this.lastInTuneMs = nowMs;
     }
@@ -72,8 +78,14 @@ export class VocalHoldJudge {
   }
 
   passes(): boolean {
-    if (this.sampleCount === 0) return false;
-    const finalQuarterStart = this.startMs + (this.endMs - this.startMs) * 0.75;
-    return this.inTuneCount * 2 >= this.sampleCount && this.lastInTuneMs >= finalQuarterStart;
+    const duration = this.endMs - this.startMs;
+    if (this.lastVoicedMs === null || duration <= 0) return false;
+    const tail = Math.min(SAMPLE_REACH_MS, this.endMs - this.lastVoicedMs);
+    const inTuneTail = this.lastInTuneMs === this.lastVoicedMs ? tail : 0;
+    return (
+      this.voicedMs + tail >= duration * 0.75 &&
+      this.inTuneMs + inTuneTail >= duration * 0.5 &&
+      this.lastInTuneMs >= this.startMs + duration * 0.75
+    );
   }
 }
