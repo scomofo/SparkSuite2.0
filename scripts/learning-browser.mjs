@@ -80,6 +80,7 @@ try {
   assert.equal(await finish.isDisabled(), true, "A wrong answer cannot finish");
   await page.getByText("Not quite yet. Here's the useful bit to revisit.", { exact: true }).waitFor();
   await page.getByRole("radio", { name: "A string played without fretting", exact: true }).check();
+  await page.getByText("Saving your learning progress…", { exact: true }).waitFor({ state: "hidden" });
   await page.reload({ waitUntil: "networkidle" });
   assert.equal(
     await page

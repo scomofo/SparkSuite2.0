@@ -195,6 +195,7 @@ try {
   await page
     .getByRole("textbox", { name: /One thing for next time/ })
     .fill("Try a different ending.");
+  await page.getByText("Saving your piece…", { exact: true }).waitFor({ state: "hidden" });
   await page.reload({ waitUntil: "networkidle" });
   assert.deepEqual(
     (await saved()).milestones.guitar.saved,
@@ -203,6 +204,7 @@ try {
   );
   await page.locator("summary", { hasText: "Your saved version" }).click();
   await button("Restore saved settings").click();
+  await page.getByText("Saving your piece…", { exact: true }).waitFor({ state: "hidden" });
   assert.equal(await page.getByLabel("Piece tempo").inputValue(), "40");
   assert.equal((await saved()).milestones.guitar.note, snapshot.note);
 
