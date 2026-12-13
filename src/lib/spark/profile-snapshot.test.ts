@@ -5,6 +5,8 @@ import { defaultProgress } from "./storage.ts";
 import {
   applyProfileSnapshot,
   PROFILE_RECOVERY_KEY,
+  PROFILE_RESTORE_JOURNAL,
+  recoverInterruptedProfile,
   SUITE_STORAGE_KEY,
   LEARNING_STORAGE_KEY,
   emptyProfileSnapshot,
@@ -60,6 +62,47 @@ test("quota failures keep both live progress records unchanged", () => {
     }
   } finally {
     if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("startup rolls back an interrupted restore before hydration, then a successful retry refreshes the suite fallback", () => {
+  const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const before = emptyProfileSnapshot(), after = emptyProfileSnapshot();
+  after.suite.active = "piano";
+  after.learning.pace = "lesson";
+  const oldSuite = JSON.stringify(before.suite), oldLearning = JSON.stringify(before.learning);
+  const values = new Map([[SUITE_STORAGE_KEY, oldSuite], [LEARNING_STORAGE_KEY, oldLearning]]);
+  let interrupted = false, interruptNext = true;
+  const storage = {
+    getItem(key: string) {
+      if (interrupted) throw Error("tab closed");
+      return values.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      if (key === LEARNING_STORAGE_KEY && interruptNext) interrupted = true;
+      if (interrupted) throw Error("tab closed");
+      values.set(key, value);
+    },
+    removeItem(key: string) { if (interrupted) throw Error("tab closed"); values.delete(key); },
+  } as Storage;
+  try {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+    assert.throws(() => applyProfileSnapshot(after), /tab closed/);
+    assert.notEqual(values.get(SUITE_STORAGE_KEY), oldSuite);
+    assert.equal(values.get(LEARNING_STORAGE_KEY), oldLearning);
+    assert.ok(values.has(PROFILE_RESTORE_JOURNAL));
+    interrupted = false;
+    interruptNext = false;
+    recoverInterruptedProfile(storage);
+    assert.equal(values.get(SUITE_STORAGE_KEY), oldSuite);
+    assert.equal(values.get(LEARNING_STORAGE_KEY), oldLearning);
+    assert.equal(values.has(PROFILE_RESTORE_JOURNAL), false);
+    applyProfileSnapshot(after);
+    assert.equal(values.get("sparksuite.v2.bak"), oldSuite);
+    assert.equal(values.has(PROFILE_RESTORE_JOURNAL), false);
+  } finally {
+    if (originalDescriptor) Object.defineProperty(globalThis, "localStorage", originalDescriptor);
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
 });

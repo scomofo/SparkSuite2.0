@@ -122,8 +122,41 @@ export function sanitizeProfileSnapshot(raw: unknown): ProfileSnapshot | null {
   return { version: PROFILE_SNAPSHOT_VERSION, suite, learning, checkpoints, sharedPhrases };
 }
 
+export const PROFILE_RESTORE_JOURNAL = "sparksuite.restore.pending.v1";
+
+/** A page opening during a live restore must wait for its commit or rollback. */
+export async function withProfileRestoreLock<T>(action: () => T): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request(PROFILE_RESTORE_JOURNAL, action);
+  }
+  return action();
+}
+
+/** Restore the previous live keys after a tab was closed in the middle of a write. */
+export function recoverInterruptedProfile(storage: Storage): void {
+  let raw: string | null;
+  try { raw = storage.getItem(PROFILE_RESTORE_JOURNAL); }
+  catch { return; } // Reading site data can be disabled independently of accessing window.localStorage.
+  if (raw === null) return;
+  const entries: unknown = JSON.parse(raw);
+  const allowed = new Set([
+    SUITE_STORAGE_KEY, LEARNING_STORAGE_KEY, "shared-phrase-v1:theory",
+    ...INSTRUMENTS.flatMap(({ id }) => [`sparksuite.loop.${id}`, `shared-phrase-v1:${id}`]),
+  ]);
+  if (!Array.isArray(entries) || entries.some(entry => !Array.isArray(entry) || entry.length !== 2 ||
+      !allowed.has(entry[0]) || (entry[1] !== null && typeof entry[1] !== "string"))) {
+    throw new Error("Cannot read the pending profile recovery. Your saved backup has been preserved.");
+  }
+  const changed = (entries as [string, string | null][]).filter(([key, value]) => storage.getItem(key) !== value);
+  // Free space first. The journal survives another interruption during recovery.
+  for (const [key] of changed) storage.removeItem(key);
+  for (const [key, value] of changed) if (value !== null) storage.setItem(key, value);
+  storage.removeItem(PROFILE_RESTORE_JOURNAL);
+}
+
 export function applyProfileSnapshot(snapshot: ProfileSnapshot): void {
   if (typeof localStorage === "undefined") throw new Error("Browser storage is unavailable.");
+  recoverInterruptedProfile(localStorage);
   const validated = sanitizeProfileSnapshot(snapshot);
   if (!validated) throw new Error("Invalid SparkSuite profile.");
   const desired = new Map<string, string | null>([
@@ -142,20 +175,25 @@ export function applyProfileSnapshot(snapshot: ProfileSnapshot): void {
 
   // The recovery copy is mandatory. A failure here leaves every live key intact.
   localStorage.setItem(PROFILE_RECOVERY_KEY, JSON.stringify(captureProfileSnapshot()));
-  const committed: typeof changes = [];
+  // Keep exact prior strings until every live write commits. Startup rolls an
+  // interrupted restore back before reading either progress store.
+  localStorage.setItem(PROFILE_RESTORE_JOURNAL, JSON.stringify(changes.map(({ key, previous }) => [key, previous])));
   try {
     for (const change of changes) {
       if (change.value === null) localStorage.removeItem(change.key);
       else localStorage.setItem(change.key, change.value);
-      committed.push(change);
     }
+    localStorage.removeItem(PROFILE_RESTORE_JOURNAL);
   } catch (error) {
-    // Release space occupied by the new values before restoring the exact old strings.
-    for (const { key } of committed) localStorage.removeItem(key);
-    for (const { key, previous } of committed) {
-      if (previous !== null) localStorage.setItem(key, previous);
-    }
+    recoverInterruptedProfile(localStorage);
     throw error;
+  }
+  const priorSuite = changes.find(({ key }) => key === SUITE_STORAGE_KEY)?.previous;
+  if (priorSuite) {
+    try {
+      JSON.parse(priorSuite);
+      localStorage.setItem("sparksuite.v2.bak", priorSuite);
+    } catch { /* The complete profile recovery copy remains available. */ }
   }
 }
 
