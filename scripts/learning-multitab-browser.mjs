@@ -3,6 +3,15 @@ import { chromium } from "playwright";
 
 const url = new URL("/learn", process.argv[2] ?? "http://127.0.0.1:8083").href;
 const key = "sparksuite.learning.v1";
+function holdLearningLock(page) {
+  return page.evaluate((key) => new Promise((acquired) => {
+    void navigator.locks.request(key, () => new Promise((release) => {
+      window.releaseLearningTestLock = release;
+      acquired();
+    }));
+  }), key);
+}
+const releaseLearningLock = (page) => page.evaluate(() => window.releaseLearningTestLock());
 const browser = await chromium.launch({ headless: true });
 try {
   const context = await browser.newContext();
@@ -38,12 +47,7 @@ try {
   // Queue two UI actions behind the same origin-wide lock, then let both save.
   await instrument(guitar).selectOption("bass");
   await instrument(piano).selectOption("violin");
-  await guitar.evaluate((key) => new Promise((acquired) => {
-    void navigator.locks.request(key, () => new Promise((release) => {
-      window.releaseLearningTestLock = release;
-      acquired();
-    }));
-  }), key);
+  await holdLearningLock(guitar);
   await Promise.all([start(guitar).click(), start(piano).click()]);
   const before = await guitar.evaluate((key) => JSON.parse(localStorage.getItem(key)).active, key);
   assert.deepEqual(Object.keys(before).sort(), ["guitar", "piano"]);
@@ -55,7 +59,7 @@ try {
   await closing.getByText("Saving your learning progress…").waitFor();
   assert.equal(await closing.getByRole("button", { name: "Let me try it", exact: true }).count(), 0);
   await closing.close();
-  await guitar.evaluate(() => window.releaseLearningTestLock());
+  await releaseLearningLock(guitar);
   await guitar.waitForFunction((key) => {
     const data = JSON.parse(localStorage.getItem(key));
     return ["guitar", "piano", "bass", "violin"].every((id) => data?.records[data.active[id]]);
@@ -100,6 +104,48 @@ try {
   await guitar.getByRole("button", { name: "Let me try it", exact: true }).click();
   await start(guitar).waitFor();
   assert.equal(await guitar.evaluate((key) => localStorage.getItem(key), key), null);
+
+  // Form controls must respond in the change event even when another tab holds
+  // the lock. A later form edit must not reveal an earlier pending transition.
+  const form = await context.newPage();
+  const button = (name) => form.getByRole("button", { name, exact: true });
+  const radio = (name) => form.getByRole("radio", { name, exact: true });
+  await form.goto(new URL("/techniques?lesson=guitar-first-sound", url).href);
+  await button("I tried the exercise").waitFor();
+  await holdLearningLock(guitar);
+  await button("I tried the exercise").click();
+  await form.getByLabel("Practice tempo").selectOption("40");
+  assert.equal(await form.getByLabel("Practice tempo").inputValue(), "40");
+  await form.getByText("Saving your practice…").waitFor();
+  assert.equal(await form.getByRole("heading", { name: "What did you notice?" }).count(), 0);
+  await releaseLearningLock(guitar);
+  await radio("I'd like another try").waitFor();
+  await holdLearningLock(guitar);
+  await radio("I'd like another try").check();
+  await radio("I lost the pulse or my place").check();
+  assert.equal(await radio("I lost the pulse or my place").isChecked(), true);
+  await button("Save and stop").click();
+  assert.equal(await form.getByRole("heading", { name: "A good place to pause." }).count(), 0);
+  await releaseLearningLock(guitar);
+  await form.getByRole("heading", { name: "A good place to pause." }).waitFor();
+  assert.equal(await form.evaluate((key) =>
+    JSON.parse(localStorage.getItem(key)).records["guitar-first-sound"].practice.retryFocus, key), "pulse");
+
+  await form.goto(new URL("/milestone?instrument=guitar", url).href);
+  await button("Start this piece").click();
+  await button("I tried the whole piece").click();
+  await radio("Still exploring").waitFor();
+  await holdLearningLock(guitar);
+  await radio("Still exploring").check();
+  const note = form.getByRole("textbox", { name: /One thing for next time/ });
+  await note.pressSequentially("Slow down");
+  assert.equal(await note.inputValue(), "Slow down");
+  await button("Save this version").click();
+  assert.equal(await form.getByRole("heading", { name: "A piece to come back to." }).count(), 0);
+  await releaseLearningLock(guitar);
+  await form.getByRole("heading", { name: "A piece to come back to." }).waitFor();
+  assert.equal(await form.evaluate((key) =>
+    JSON.parse(localStorage.getItem(key)).milestones.guitar.saved.note, key), "Slow down");
 
   for (const mode of ["missing", "denied"]) {
     const fallback = await browser.newContext();

@@ -98,10 +98,11 @@ function MilestonePage() {
 }
 
 function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
-  const { data, storageOk, begin, beginMilestone, milestoneAction } = useLearning();
+  const { data, storageOk, saving, begin, beginMilestone, milestoneAction } = useLearning();
   const piece = musicalMilestone(instrument);
   const record = data.milestones[instrument];
   const [paused, setPaused] = useState(false);
+  const showPause = paused && !saving;
   const [chosenBar, setChosenBar] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const initialized = useRef(false);
@@ -120,7 +121,7 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
   }, [record, beginMilestone, instrument]);
   useEffect(() => {
     heading.current?.focus();
-  }, [record?.phase, paused]);
+  }, [record?.phase, showPause]);
   function change(action: MilestoneAction) {
     playback.stop();
     setChosenBar(0);
@@ -135,6 +136,7 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
     "min-h-11 w-full min-w-0 rounded-md border border-border bg-raised px-2 text-fg";
   return (
     <>
+      {saving ? <p role="status" className="mt-5 text-sm text-muted">Saving your piece…</p> : null}
       {!storageOk ? (
         <p role="status" className="mt-5 rounded-md border border-warn p-4 text-sm text-muted">
           This browser could not save your piece. Keep this tab open; your changes may be lost when
@@ -154,7 +156,7 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
           tabIndex={-1}
           className="mt-3 font-display text-2xl font-semibold focus:outline-none"
         >
-          {paused
+          {showPause
             ? "That practice counts."
             : record?.phase === "reflect"
               ? "What would you like to remember?"
@@ -194,7 +196,7 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
               </ul>
             </details>
           </>
-        ) : paused ? (
+        ) : showPause ? (
           <>
             <Coffee className="mt-5 size-7 text-ember" aria-hidden="true" />
             <p className="mt-3 text-sm leading-relaxed text-muted">
@@ -525,7 +527,7 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
             </Button>
           </>
         )}
-        {record?.saved && record.phase !== "saved" && !paused ? (
+        {record?.saved && record.phase !== "saved" && !showPause ? (
           <details className="mt-5 rounded-lg border border-border p-4">
             <summary className="min-h-11 cursor-pointer text-sm">Your saved version</summary>
             <SavedVersion piece={piece} version={record.saved} />

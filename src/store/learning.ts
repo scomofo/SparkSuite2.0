@@ -72,7 +72,7 @@ export const useLearning = create<LearningStore>((set, get) => {
     }
   }
 
-  function update(change: Change) {
+  function update(change: Change, previewInput = false) {
     if (!get().hydrated) return;
     const current = draft ?? get().data;
     const data = change(current);
@@ -80,13 +80,20 @@ export const useLearning = create<LearningStore>((set, get) => {
       pending.push(change);
       draft = data;
     }
-    if (!pending.length || waitingForLock) return;
+    if (!pending.length) return;
     if (!globalThis.navigator?.locks) {
       reconcile(true);
       return;
     }
+    // Controlled inputs need the selected value during their change event. Apply
+    // only this form edit to the visible state, keeping any queued step private.
+    if (previewInput && data !== current) {
+      const visible = get().data;
+      set({ data: visible === current ? data : change(visible), saving: true });
+    }
+    if (waitingForLock) return;
     waitingForLock = true;
-    set({ saving: true });
+    if (!get().saving) set({ saving: true });
     function flush() {
       waitingForLock = false;
       if (pending.length) reconcile(true);
@@ -120,7 +127,7 @@ export const useLearning = create<LearningStore>((set, get) => {
       const expectedStep = get().data.records[id]?.step;
       update((data) => data.records[id]?.step === expectedStep ? advanceLearning(data, id) : data);
     },
-    answer: (id, answer) => update((data) => answerLearning(data, id, answer)),
+    answer: (id, answer) => update((data) => answerLearning(data, id, answer), true),
     assist: (id) => update((data) => assistLearning(data, id)),
     finish: (id) => update((data) => finishLearning(data, id)),
     setPace: (pace, instrument) =>
@@ -134,15 +141,22 @@ export const useLearning = create<LearningStore>((set, get) => {
               })
             : data;
         return { ...next, pace };
-      }),
+      }, true),
     configure: (instrument, profile) =>
       update((data) => configureLearning(data, instrument, profile)),
     skipSetup: (instrument) =>
       update((data) => ({ ...data, skippedSetup: { ...data.skippedSetup, [instrument]: true } })),
     beginMilestone: (instrument) => update((data) => beginMilestone(data, instrument)),
     milestoneAction: (instrument, action) =>
-      update((data) => updateMilestone(data, instrument, action)),
+      update(
+        (data) => updateMilestone(data, instrument, action),
+        action.type === "settings" || action.type === "reflect" || action.type === "note",
+      ),
     beginPractice: (id) => update((data) => beginLessonPractice(data, id)),
-    practiceAction: (id, action) => update((data) => updateLessonPractice(data, id, action)),
+    practiceAction: (id, action) =>
+      update(
+        (data) => updateLessonPractice(data, id, action),
+        ["tempo", "guide", "reflect", "retry-focus", "project-choice"].includes(action.type),
+      ),
   };
 });
