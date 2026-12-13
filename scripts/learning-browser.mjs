@@ -144,6 +144,8 @@ try {
   await page.getByRole("button", { name: "Save and stop", exact: true }).click();
   await page.getByRole("heading", { name: "That step counts.", exact: true }).waitFor();
   await page.getByRole("link", { name: "Done for now", exact: true }).click();
+  // The shared navigation is still visible while the router loads the home page.
+  await page.getByRole("link", { name: "Resume learning", exact: true }).waitFor();
   await page.getByRole("link", { name: "Learn", exact: true }).click();
   // Returning from the home page resumes the saved lesson directly instead of
   // landing on the learning overview; wait for the resumed lesson itself.
