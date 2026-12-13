@@ -147,6 +147,25 @@ try {
   assert.equal(await form.evaluate((key) =>
     JSON.parse(localStorage.getItem(key)).milestones.guitar.saved.note, key), "Slow down");
 
+  // Updating an existing profile must not offer its old starting lesson.
+  await form.goto(new URL("/start", url).href);
+  await form.getByLabel("Setup instrument").selectOption("piano");
+  await button("Show my next step").click();
+  const recommendation = form.getByRole("region", { name: "Guided learning" });
+  await recommendation.getByRole("link", { name: "Adjust my starting point or time" }).click();
+  await radio("Ready to create and refine").check();
+  const suggested = await form.getByRole("region", { name: "Suggested starting lesson" })
+    .getByRole("heading").innerText();
+  await holdLearningLock(guitar);
+  await button("Show my next step").click();
+  await form.getByText("Preparing your next step…", { exact: true }).waitFor();
+  assert.equal(await recommendation.count(), 0);
+  await releaseLearningLock(guitar);
+  await recommendation.getByRole("heading", { name: suggested, exact: true }).waitFor();
+  await recommendation.getByRole("link", { name: "Start my next lesson" }).click();
+  await form.getByRole("region", { name: "Current lesson" })
+    .getByRole("heading", { name: suggested, exact: true }).waitFor();
+
   for (const mode of ["missing", "denied"]) {
     const fallback = await browser.newContext();
     await fallback.addInitScript((mode) => {

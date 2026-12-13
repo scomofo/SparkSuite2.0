@@ -25,6 +25,9 @@ await page.route("**/api/auth/get-session**", (route) =>
 const button = (name) => page.getByRole("button", { name, exact: true });
 const link = (name) => page.getByRole("link", { name, exact: true });
 const heading = (name) => page.getByRole("heading", { name, exact: true });
+const currentLesson = (name) =>
+  page.getByRole("region", { name: "Current lesson", exact: true })
+    .getByRole("heading", { name, exact: true });
 const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("sparksuite.learning.v1")));
 async function capture(name, widths = [1280, 390, 320]) {
   for (const width of widths) {
@@ -74,7 +77,7 @@ try {
   await page.getByRole("radio", { name: "2 min", exact: true }).check();
   await button("Show my next step").press("Enter");
   await link("Start my next lesson").click();
-  await heading(learningPath("guitar")[0].title).waitFor();
+  await currentLesson(learningPath("guitar")[0].title).waitFor();
   await button("Let me try it").click();
   await heading("That step counts.").waitFor();
   await link("Done for now").click();
@@ -93,10 +96,12 @@ try {
   await page.getByRole("radio", { name: "10 min", exact: true }).check();
   await button("Show my next step").click();
   await link("Start my next lesson").click();
-  await heading(learningPath("piano")[6].title).waitFor();
-  assert.equal(
-    Object.keys((await saved()).records).length,
-    2,
+  const firstGuitar = learningPath("guitar")[0];
+  const advancedPiano = learningPath("piano")[6];
+  await currentLesson(advancedPiano.title).waitFor();
+  assert.deepEqual(
+    Object.keys((await saved()).records).sort(),
+    [firstGuitar.id, advancedPiano.id].sort(),
     "Choosing advanced does not award earlier lessons",
   );
   assert.equal(
@@ -208,6 +213,8 @@ try {
   await page.getByRole("radio", { name: "I know a few basics", exact: true }).check();
   await page.getByRole("radio", { name: "5 min", exact: true }).check();
   await button("Show my next step").click();
+  await page.getByRole("region", { name: "Guided learning", exact: true })
+    .getByText("Room for 5 minutes", { exact: true }).waitFor();
   assert.equal((await saved()).profiles.ukulele.minutes, 5);
   for (const piece of MUSICAL_MILESTONES.filter((item) => item.instrument !== "guitar")) {
     await page.goto(`${url}/milestone?instrument=${piece.instrument}`, {
