@@ -1380,8 +1380,8 @@ const mandolin = path("mandolin", [
       "A mandolin has eight strings arranged in four pairs called courses. Each pair is tuned in unison, so it sounds like one string. From the thickest to the thinnest course the tuning is G–D–A–E, a fifth apart each time. Hold the pick lightly and let it pass through both strings of a pair.",
     example: "Pick each open course once, thickest to thinnest: G, D, A, E.",
     practice: [
-      "Rest the mandolin against you and find the thickest course.",
-      "Pick down through both strings of that pair; listen for one sound, not two.",
+      "Open the mandolin tuner and tap G3 for the thickest pair. Mute one string with a light touch and pluck the other open. Tune each string of the pair separately to G3, then repeat for D4, A4 and E5.",
+      "Pick down through both strings of the G pair. Listen for one steady note. If the sound pulses, check each string against G3 again.",
       "Move to each next course and name it aloud, four times in a row.",
     ],
     question: "What is a course on a mandolin?",

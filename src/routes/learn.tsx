@@ -240,6 +240,11 @@ function LearnPage() {
                               : "One idea, one attempt. Keep this tab open to keep your place."}
                           </p>
                           <p className="mt-4 leading-relaxed text-muted">{lesson.explanation}</p>
+                          {lesson.id === "mandolin-gdae" ? (
+                            <Link to="/tuner" search={{ instrument: "mandolin" }} className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-accent underline-offset-4 hover:underline">
+                              Tune the four pairs before you play
+                            </Link>
+                          ) : null}
                           <details className="mt-4 text-sm text-muted">
                             <summary className="min-h-11 cursor-pointer">
                               How to use this in practice

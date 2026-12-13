@@ -115,13 +115,17 @@ function validFreq(freq: number): boolean {
   return typeof freq === "number" && Number.isFinite(freq) && freq > 0;
 }
 
+export function pluckDuration(freq: number) {
+  return Math.min(2.0, Math.max(0.6, 260 / freq));
+}
+
 /** Plucked string synthesis at `freq` Hz. Clean, non-feedback physical modeling. */
 export function pluck(freq: number, when?: number, gain = 0.42) {
   if (!validFreq(freq)) return;
   const ac = safeCtx();
   if (!ac || !sfx) return;
   const t = when ?? ac.currentTime;
-  const duration = Math.min(2.0, Math.max(0.6, 260 / freq));
+  const duration = pluckDuration(freq);
 
   const g = ac.createGain();
   g.gain.setValueAtTime(gain, t);

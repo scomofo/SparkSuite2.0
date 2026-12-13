@@ -11,16 +11,28 @@ function micSignalThreshold(mode: AcousticInputMode | undefined) {
  * Shared by the session player and the tuner panel. The bar reads in dBFS:
  * −60 dBFS is the floor and −12 dBFS is full scale.
  */
-export function MicSignalMeter({ level, mode }: { level: number; mode?: AcousticInputMode }) {
+export function MicSignalMeter({
+  level,
+  mode,
+  context = "practice",
+}: {
+  level: number;
+  mode?: AcousticInputMode;
+  context?: "practice" | "tuner";
+}) {
   const decibels = 20 * Math.log10(Math.max(level, 0.00001));
   const percent = Math.max(0, Math.min(100, Math.round(((decibels + 60) / 48) * 100)));
   const threshold = micSignalThreshold(mode);
   const message =
     level < 0.0015
-      ? "The input is quiet right now. Play a note, chord, or drum hit to test the microphone."
+      ? context === "tuner"
+        ? "The input is quiet. Play or sing one note."
+        : "The input is quiet right now. Play a note, chord, or drum hit to test the microphone."
       : level < threshold
         ? "Audio is reaching the app at a low level. If notes are missed, move the mic closer or raise the input level."
-        : "Audio is reaching the app. Play in time with the cue; this meter confirms signal, not note accuracy.";
+        : context === "tuner"
+          ? "The microphone is picking up sound."
+          : "Audio is reaching the app. Play in time with the cue; this meter confirms signal, not note accuracy.";
 
   return (
     <div className="mt-3 space-y-2">
