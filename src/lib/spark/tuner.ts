@@ -32,12 +32,11 @@ export function yinPitch(buf: Float32Array, sampleRate: number, threshold = 0.12
       break;
     }
   }
-  if (tau === half || cmnd[tau] >= threshold) return -1;
-  const x0 = tau < 1 ? tau : tau - 1;
-  const x2 = tau + 1 < half ? tau + 1 : tau;
-  const s0 = cmnd[x0];
+  // A dip that is still falling at the final lag has no measured minimum.
+  if (tau >= half - 1 || cmnd[tau] >= threshold) return -1;
+  const s0 = cmnd[tau - 1];
   const s1 = cmnd[tau];
-  const s2 = cmnd[x2];
+  const s2 = cmnd[tau + 1];
   const denom = 2 * (2 * s1 - s2 - s0);
   if (!Number.isFinite(denom) || denom === 0) return sampleRate / tau;
   const better = tau + (s2 - s0) / denom;
@@ -96,6 +95,59 @@ export function analyserSizeFor(lowestHz: number, sampleRate = 48000) {
   let size = 2048;
   while (size < 32768 && (2 * sampleRate) / size > lowestHz * 0.8) size *= 2;
   return size;
+}
+
+/** Use the capture context's rate for the window and keep YIN near 22 kHz on high-rate inputs. */
+export function tunerWindow(lowestHz: number, sampleRate: number) {
+  return {
+    fftSize: analyserSizeFor(lowestHz, sampleRate),
+    decimate: Math.max(1, Math.floor(sampleRate / 22050)),
+  };
+}
+
+/** Measure several cycles together for treble notes, which have few samples per cycle. */
+function refineTreblePitch(frame: Float32Array, sampleRate: number, estimate: number) {
+  const period = sampleRate / estimate;
+  const cycles = Math.max(1, Math.round(frame.length / (4 * period)));
+  const center = cycles * period;
+  const start = Math.max(1, Math.floor(center - period / 3));
+  const end = Math.ceil(center + period / 3);
+  const length = frame.length - end - 1;
+  function difference(lag: number) {
+    let sum = 0;
+    for (let i = 0; i < length; i++) {
+      const delta = frame[i + lag] - frame[i];
+      sum += delta * delta;
+    }
+    return sum;
+  }
+  let best = start;
+  let minimum = difference(start);
+  for (let lag = start + 1; lag <= end; lag++) {
+    const value = difference(lag);
+    if (value < minimum) {
+      minimum = value;
+      best = lag;
+    }
+  }
+  const left = difference(best - 1);
+  const right = difference(best + 1);
+  const curvature = left + right - 2 * minimum;
+  if (best === start || best === end || curvature <= 0) return estimate;
+  const refinedLag = best + (left - right) / (2 * curvature);
+  return cycles * sampleRate / refinedLag;
+}
+
+/** Use a short high-resolution window for treble and the longer YIN window for bass. */
+export function detectTunerPitch(buffer: Float32Array, sampleRate: number, decimate: number, highestHz: number) {
+  if (highestHz > 1200) {
+    const frame = buffer.subarray(-Math.round(0.016 * sampleRate));
+    // Near C8 the first minimum can fall between samples. Allow a shallower
+    // dip here, then measure multiple periods at the original sample rate.
+    const treble = yinPitchFast(frame, sampleRate, 0.22, Math.max(1, Math.floor(sampleRate / 44100)));
+    if (treble > 1000) return refineTreblePitch(frame, sampleRate, treble);
+  }
+  return yinPitchFast(buffer, sampleRate, 0.12, decimate);
 }
 
 export async function startMicAnalyser(fftSize = 2048, deviceId?: string): Promise<{

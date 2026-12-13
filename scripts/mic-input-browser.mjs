@@ -98,6 +98,25 @@ try {
     test?.oscillator.stop();
     await test?.context.close();
   });
+  await page.goto(new URL("/tuner?instrument=guitar", url).href, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Listen with mic" }).click();
+  await page.getByText("In tune", { exact: true }).waitFor();
+  await page.getByText(/cents · 329\.\d Hz/).waitFor();
+  await page.evaluate(() => window.__sparkMicTest.setLevel(0));
+  const waiting = page.getByText("Play one open string", { exact: true });
+  await waiting.waitFor();
+  await page.getByRole("button", { name: "Play reference and tune to A2" }).click();
+  assert.ok(await waiting.isVisible(), "A reference tap must not create a measured pitch");
+  await page.evaluate(() => window.__sparkMicTest.setLevel(0.12));
+  await page.getByText("Check the string and octave", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Auto-detect" }).click();
+  await page.getByText("In tune", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Stop mic", exact: true }).click();
+  await page.getByText("Mic off", { exact: true }).waitFor();
+  await page.evaluate(async () => {
+    window.__sparkMicTest.oscillator.stop();
+    await window.__sparkMicTest.context.close();
+  });
   assert.deepEqual(pageErrors, [], `unexpected browser errors: ${pageErrors.join("; ")}`);
   console.log(JSON.stringify({ ok: true, level, quietLevel, message: "live mic signal reached and left the analyser" }));
 } finally {

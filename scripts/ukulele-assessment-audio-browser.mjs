@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { evidenceDirectory, evidencePath } from "./evidence-paths.mjs";
 import ts from "typescript";
 import { instrumentById, UKE_CHORDS } from "../src/lib/spark/instruments.ts";
 
@@ -213,9 +214,9 @@ try {
   }
   assert.deepEqual(errors, []);
   const verdict = { passed: true, engine: "OfflineAudioContext + native AnalyserNode", results };
-  mkdirSync("/workspace/screenshots", { recursive: true });
+  mkdirSync(evidenceDirectory(), { recursive: true });
   writeFileSync(
-    "/workspace/screenshots/ukulele-assessment-audio.json",
+    evidencePath("ukulele-assessment-audio.json"),
     JSON.stringify(verdict, null, 2),
   );
   console.log(
