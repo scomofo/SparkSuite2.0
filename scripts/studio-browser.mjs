@@ -257,11 +257,10 @@ try {
   await page.getByRole("button", { name: "Enable microphone", exact: true }).click();
   const micMeter = page.getByRole("meter", { name: "Microphone input level" });
   await micMeter.waitFor();
-  await page.clock.runFor(500);
-  assert.ok(
-    Number(await micMeter.getAttribute("aria-valuenow")) > 0,
-    "the live microphone meter must move when audio samples reach the analyser",
-  );
+  // Web Audio produces real samples independently of the simulated practice clock.
+  await page.waitForFunction(() =>
+    Number(document.querySelector('[role="meter"][aria-label="Microphone input level"]')
+      ?.getAttribute("aria-valuenow")) > 0, undefined, { timeout: 8000 });
   await page.getByRole("button", { name: "Stop microphone", exact: true }).click();
   await page.evaluate(async () => {
     const testMic = window.__sparkSuiteTestMic;
