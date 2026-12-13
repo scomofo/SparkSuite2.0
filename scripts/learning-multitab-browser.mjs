@@ -58,6 +58,15 @@ try {
   await start(closing).click();
   await closing.getByText("Saving your learning progress…").waitFor();
   assert.equal(await closing.getByRole("button", { name: "Let me try it", exact: true }).count(), 0);
+  // A normal close offers the learner a chance to stay until the write finishes.
+  await Promise.all([
+    closing.waitForEvent("dialog", { timeout: 5000 }).then(async (dialog) => {
+      assert.equal(dialog.type(), "beforeunload");
+      await dialog.dismiss();
+    }),
+    closing.close({ runBeforeUnload: true }),
+  ]);
+  assert.equal(closing.isClosed(), false);
   await closing.close();
   await releaseLearningLock(guitar);
   await guitar.waitForFunction((key) => {

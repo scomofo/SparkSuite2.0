@@ -23,6 +23,7 @@ export function HydrateSpark() {
   const refreshDay = useSpark((s) => s.refreshDay);
   const hydrateLearning = useLearning((s) => s.hydrate);
   const reloadLearning = useLearning((s) => s.reloadFromStorage);
+  const savingLearning = useLearning((s) => s.saving);
   const setSyncState = useProfileSync((s) => s.setSyncState);
   const [booted, setBooted] = useState(false);
   const [bootedUserId, setBootedUserId] = useState<string | null>(null);
@@ -104,6 +105,15 @@ export function HydrateSpark() {
     reloadLearning,
     setSyncState,
   ]);
+
+  useEffect(() => {
+    if (!savingLearning) return;
+    function protectPendingSave(event: BeforeUnloadEvent) {
+      if (useLearning.getState().saving) event.preventDefault();
+    }
+    window.addEventListener("beforeunload", protectPendingSave);
+    return () => window.removeEventListener("beforeunload", protectPendingSave);
+  }, [savingLearning]);
 
   useEffect(() => {
     const controller = new AbortController();

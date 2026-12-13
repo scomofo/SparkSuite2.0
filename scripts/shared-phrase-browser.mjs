@@ -280,6 +280,7 @@ try {
   assert.equal(await finish.isDisabled(), true);
   const correct = review.getByRole("radio", { name: "The pitch rises from E to F", exact: true });
   await correct.check();
+  await review.getByText("Saving your learning progress…", { exact: true }).waitFor({ state: "hidden" });
   await review.reload({ waitUntil: "networkidle" });
   await correct.waitFor();
   assert.equal(await correct.isChecked(), true);
