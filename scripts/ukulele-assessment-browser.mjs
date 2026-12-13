@@ -7,15 +7,14 @@ import { defaultProgress } from "../src/lib/spark/storage.ts";
 import { generateDailyPlan } from "../src/lib/spark/daily-plan.ts";
 import { countInBeats } from "../src/lib/spark/practice.ts";
 import { instrumentById, UKE_CHORDS } from "../src/lib/spark/instruments.ts";
+import { evidenceDirectory, evidencePath } from "./evidence-paths.mjs";
 import { checkedUrl, checkedOutputPath } from "./browser-guard.mjs";
 
 const url = checkedUrl(process.argv[2] ?? "http://127.0.0.1:8083");
 const label = process.argv[3] ?? "dev";
 assert.match(label, /^[a-zA-Z0-9_-]+$/);
-const output = checkedOutputPath(`/workspace/screenshots/ukulele-assessment-${label}`, [
-  "/workspace/screenshots",
-]);
-mkdirSync("/workspace/screenshots", { recursive: true });
+const output = checkedOutputPath(evidencePath(`ukulele-assessment-${label}`), [evidenceDirectory()]);
+mkdirSync(evidenceDirectory(), { recursive: true });
 const openMidi = instrumentById("ukulele").openFreq.map((hz) =>
   Math.round(69 + 12 * Math.log2(hz / 440)),
 );
