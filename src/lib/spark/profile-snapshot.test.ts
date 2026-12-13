@@ -3,6 +3,10 @@ import test from "node:test";
 import { CURRICULUM } from "./curriculum.ts";
 import { defaultProgress } from "./storage.ts";
 import {
+  applyProfileSnapshot,
+  PROFILE_RECOVERY_KEY,
+  SUITE_STORAGE_KEY,
+  LEARNING_STORAGE_KEY,
   emptyProfileSnapshot,
   mergeProfileSnapshots,
   parseProfileBackup,
@@ -26,6 +30,38 @@ test("portable backups round-trip and reject unknown formats", () => {
   assert.equal(restored.suite.active, "piano");
   assert.equal(restored.suite.apps.piano?.xp, 25);
   assert.equal(parseProfileBackup(JSON.stringify({ format: "other", version: 2 })), null);
+});
+
+test("rejects unrelated version-one files and backups missing profile data", () => {
+  assert.equal(parseProfileBackup('{"format":"other","version":1}'), null);
+  assert.equal(parseProfileBackup('{"version":1}'), null);
+});
+
+test("quota failures keep both live progress records unchanged", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  try {
+    const previous = emptyProfileSnapshot();
+    const next = emptyProfileSnapshot();
+    next.suite.active = "piano";
+    next.learning.pace = "lesson";
+    for (const failAt of [PROFILE_RECOVERY_KEY, SUITE_STORAGE_KEY, LEARNING_STORAGE_KEY]) {
+      const values = new Map([[SUITE_STORAGE_KEY, JSON.stringify(previous.suite)], [LEARNING_STORAGE_KEY, JSON.stringify(previous.learning)]]);
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          if (key === failAt) throw Error("quota");
+          values.set(key, value);
+        },
+        removeItem: (key: string) => values.delete(key),
+      } });
+      assert.throws(() => applyProfileSnapshot(next), /quota/);
+      assert.equal(values.get(SUITE_STORAGE_KEY), JSON.stringify(previous.suite));
+      assert.equal(values.get(LEARNING_STORAGE_KEY), JSON.stringify(previous.learning));
+    }
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
 });
 
 test("snapshot sanitization drops unknown instruments and invalid checkpoints", () => {
