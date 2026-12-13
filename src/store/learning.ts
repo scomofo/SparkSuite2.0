@@ -23,9 +23,12 @@ type LearningStore = {
   data: LearningState;
   hydrated: boolean;
   storageOk: boolean;
+  saving: boolean;
   hydrate: () => void;
   reloadFromStorage: () => void;
   refreshFromStorage: () => void;
+  hasUnsavedChanges: () => boolean;
+  waitForCurrentSave: () => Promise<void>;
   begin: (id: string) => void;
   advance: (id: string) => void;
   answer: (id: string, answer: number) => void;
@@ -43,33 +46,39 @@ type LearningStore = {
 export const useLearning = create<LearningStore>((set, get) => {
   type Change = (data: LearningState) => LearningState;
   const pending: Change[] = [];
+  let draft: LearningState | undefined;
   let waitingForLock = false;
+  let currentSave = Promise.resolve();
 
   // Reapply local actions to the current shared snapshot. A tab must never replace
   // another tab's lessons with the older copy it originally hydrated.
   function reconcile(write: boolean) {
     const stored = loadLearning();
     if (!stored.storageOk) {
-      set({ storageOk: false });
+      set({ data: draft ?? get().data, saving: false, storageOk: false });
       return;
     }
     const data = pending.reduce((state, change) => change(state), stored.data);
     if (write && pending.length) {
       const saved = data === stored.data || saveLearning(data);
       if (saved) pending.length = 0;
-      set({ data, storageOk: saved });
+      draft = saved ? undefined : data;
+      set({ data, saving: false, storageOk: saved });
+    } else if (pending.length) {
+      draft = data;
+      if (!get().saving) set({ data });
     } else {
-      set({ data, storageOk: pending.length ? get().storageOk : true });
+      set({ data, storageOk: true });
     }
   }
 
   function update(change: Change) {
     if (!get().hydrated) return;
-    const current = get().data;
+    const current = draft ?? get().data;
     const data = change(current);
     if (data !== current) {
       pending.push(change);
-      set({ data }); // Links and practice controls immediately see the learner's choice.
+      draft = data;
     }
     if (!pending.length || waitingForLock) return;
     if (!globalThis.navigator?.locks) {
@@ -77,18 +86,20 @@ export const useLearning = create<LearningStore>((set, get) => {
       return;
     }
     waitingForLock = true;
+    set({ saving: true });
     function flush() {
       waitingForLock = false;
       if (pending.length) reconcile(true);
     }
     // A lock makes a whole read / apply / write atomic across participating tabs.
     // Some embedded browsers expose Web Locks but reject requests.
-    void navigator.locks.request(LEARNING_KEY, flush).catch(flush);
+    currentSave = navigator.locks.request(LEARNING_KEY, flush).catch(flush);
   }
   return {
     data: emptyLearning(),
     hydrated: false,
     storageOk: true,
+    saving: false,
     hydrate: () => {
       if (!get().hydrated) set({ ...loadLearning(), hydrated: true });
     },
@@ -97,10 +108,13 @@ export const useLearning = create<LearningStore>((set, get) => {
       const stored = loadLearning();
       if (stored.storageOk) {
         pending.length = 0;
-        set({ ...stored, hydrated: true });
+        draft = undefined;
+        set({ ...stored, hydrated: true, saving: false });
       } else set({ storageOk: false });
     },
     refreshFromStorage: () => reconcile(false),
+    hasUnsavedChanges: () => pending.length > 0,
+    waitForCurrentSave: () => currentSave,
     begin: (id) => update((data) => beginLearning(data, id)),
     advance: (id) => {
       const expectedStep = get().data.records[id]?.step;

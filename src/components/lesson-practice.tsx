@@ -62,7 +62,7 @@ function GuidedPractice({
   lesson: LearningLesson;
   exercise: LessonExercise;
 }) {
-  const { data, hydrated, storageOk, beginPractice, practiceAction } = useLearning();
+  const { data, hydrated, storageOk, saving, beginPractice, practiceAction } = useLearning();
   const sparkReady = useSpark((state) => state.hydrated);
   const selectInstrument = useSpark((state) => state.selectInstrument);
   const navigate = useNavigate();
@@ -192,7 +192,7 @@ function GuidedPractice({
               aria-label="Guided exercise"
               className="my-6 rounded-xl border border-border bg-surface p-5 sm:p-7"
             >
-              {stageBreak && exercise.project && saved.projectStage !== undefined ? (
+              {stageBreak && !saving && exercise.project && saved.projectStage !== undefined ? (
                 <>
                   <p className="studio-label">{saved.projectStage} of 3 stages saved</p>
                   <h2

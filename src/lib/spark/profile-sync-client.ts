@@ -1,7 +1,8 @@
 import { getCloudProfile, saveCloudProfile } from "./profile-sync-api";
+import { useLearning } from "@/store/learning";
 import {
   applyProfileSnapshot,
-  captureProfileSnapshot,
+  captureProfileSnapshot as readPersistedProfile,
   mergeProfileSnapshots,
   parseProfileBackup,
   profileSnapshotEqual,
@@ -66,6 +67,7 @@ async function saveSnapshot(
   snapshot: ProfileSnapshot,
   expectedRevision: number,
 ) {
+  checkLearningSaved();
   return saveCloudProfile({ data: { payload: snapshot, expectedRevision } });
 }
 
@@ -82,11 +84,13 @@ export async function synchronizeProfile(
   userId: string,
   choice?: ProfileSyncChoice,
 ): Promise<ProfileSyncResult> {
+  await useLearning.getState().waitForCurrentSave();
   try {
     const local = captureProfileSnapshot();
     const marker = readProfileSyncMarker();
     const base = marker?.userId === userId ? marker.snapshot : undefined;
     const cloudRow = await getCloudProfile();
+    checkLearningSaved();
     const cloud = cloudSnapshot(cloudRow.payload);
 
     if (choice === "use-cloud") {
@@ -428,6 +432,16 @@ export async function synchronizeProfile(
       message: error instanceof Error ? error.message : "Cloud sync is unavailable. Your local progress is still saved.",
     };
   }
+}
+
+function checkLearningSaved() {
+  if (useLearning.getState().hasUnsavedChanges()) throw new LocalProgressChangedError();
+}
+
+// This guard also runs at the end of a cloud round trip, before applying a restore.
+function captureProfileSnapshot() {
+  checkLearningSaved();
+  return readPersistedProfile();
 }
 
 /** Imported backups are validated with the same migration and checkpoint rules. */

@@ -27,7 +27,7 @@ function LearnPage() {
   const selectInstrument = useSpark((s) => s.selectInstrument);
   const sparkReady = useSpark((s) => s.hydrated);
   const day = useSpark((s) => s.plan.date);
-  const { data, hydrated, storageOk, begin, advance, answer, finish, assist, setPace } =
+  const { data, hydrated, storageOk, saving, begin, advance, answer, finish, assist, setPace } =
     useLearning();
   const [selected, setSelected] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
@@ -46,12 +46,12 @@ function LearnPage() {
   const ready = hydrated && sparkReady;
 
   useEffect(() => {
-    if (!ready || initializedFor.current === instrument) return;
+    if (!ready || saving || initializedFor.current === instrument) return;
     initializedFor.current = instrument;
     const id = data.active[instrument];
     setSelected(id && data.records[id]?.step < 3 ? id : null);
     setPaused(false);
-  }, [ready, instrument, data]);
+  }, [ready, saving, instrument, data]);
   const lessonId = lesson?.id;
   useEffect(() => {
     if (lessonId) heading.current?.focus();
@@ -109,6 +109,7 @@ function LearnPage() {
           </p>
         ) : (
           <>
+            {saving ? <p role="status" className="mt-5 text-sm text-muted">Saving your learning progress…</p> : null}
             {!storageOk ? (
               <p
                 role="status"
@@ -192,7 +193,7 @@ function LearnPage() {
                       )}
                       <MilestoneCard instrument={instrument} />
                     </>
-                  ) : paused ? (
+                  ) : paused && !saving ? (
                     <>
                       <Coffee className="size-8 text-ember" aria-hidden="true" />
                       <h2

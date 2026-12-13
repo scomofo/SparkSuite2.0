@@ -47,6 +47,14 @@ try {
   await Promise.all([start(guitar).click(), start(piano).click()]);
   const before = await guitar.evaluate((key) => JSON.parse(localStorage.getItem(key)).active, key);
   assert.deepEqual(Object.keys(before).sort(), ["guitar", "piano"]);
+  // If a tab closes before its lock is granted, it must not have claimed the step was saved.
+  const closing = await context.newPage();
+  await closing.goto(url);
+  await instrument(closing).selectOption("banjo");
+  await start(closing).click();
+  await closing.getByText("Saving your learning progress…").waitFor();
+  assert.equal(await closing.getByRole("button", { name: "Let me try it", exact: true }).count(), 0);
+  await closing.close();
   await guitar.evaluate(() => window.releaseLearningTestLock());
   await guitar.waitForFunction((key) => {
     const data = JSON.parse(localStorage.getItem(key));
@@ -92,6 +100,32 @@ try {
   await guitar.getByRole("button", { name: "Let me try it", exact: true }).click();
   await start(guitar).waitFor();
   assert.equal(await guitar.evaluate((key) => localStorage.getItem(key), key), null);
+
+  for (const mode of ["missing", "denied"]) {
+    const fallback = await browser.newContext();
+    await fallback.addInitScript((mode) => {
+      Object.defineProperty(navigator, "locks", {
+        value: mode === "missing" ? undefined : {
+          request: () => Promise.reject(new DOMException("Denied", "SecurityError")),
+        },
+      });
+      // Force the later writer to act on a stale view.
+      window.addEventListener("storage", (event) => event.stopImmediatePropagation());
+    }, mode);
+    const [first, stale] = await Promise.all([fallback.newPage(), fallback.newPage()]);
+    for (const p of [first, stale]) {
+      await p.goto(url);
+      await start(p).waitFor();
+    }
+    await start(first).click();
+    await instrument(stale).selectOption("piano");
+    await start(stale).click();
+    await stale.waitForFunction((key) => {
+      const data = JSON.parse(localStorage.getItem(key));
+      return data?.records["guitar-first-sound"] && data.records["piano-find-c"];
+    }, key);
+    await fallback.close();
+  }
   console.log("Cross-tab learning updates, contention, write recovery and removal passed.");
 } finally {
   await browser.close();
