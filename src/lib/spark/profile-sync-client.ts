@@ -4,7 +4,6 @@ import {
   applyProfileSnapshot,
   recoverInterruptedProfile,
   withProfileRestoreLock,
-  captureProfileSnapshot,
   captureProfileSnapshot as readPersistedProfile,
   mergeProfileSnapshots,
   parseProfileBackup,
