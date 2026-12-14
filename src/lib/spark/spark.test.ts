@@ -25,7 +25,7 @@ import { defaultProgress, loadSuite, saveProgress } from "./storage.ts";
 import { finalizeSession } from "./progress.ts";
 import { localDayKey } from "../utils.ts";
 import { closeSession, skipItem, startSession } from "./session.ts";
-import { analyserSizeFor, nearestString, yinPitch, yinPitchFast } from "./tuner.ts";
+import { analyserSizeFor, detectTunerPitch, nearestString, tunerWindow, yinPitch, yinPitchFast } from "./tuner.ts";
 import { classifyStrumDirection, isTonalStrumSpectrum, isHarmonicStrumSpectrum, rmsLevel, StrumOnsetDetector } from "./strum-detection.ts";
 import { AcousticAttackDetector, acousticInputModeFor, analyzeChordSpectrum, assessChordPitches, classifyDrumSpectrum, frequencyToMidi, PercussionOnsetDetector, PitchOnsetDetector, PitchTracker } from "./acoustic-input.ts";
 import { hasInstrumentPattern } from "./instrument-patterns.ts";
@@ -822,7 +822,7 @@ describe("polyphonic chord assessment", () => {
   });
 });
 
-describe("bass tuner range", () => {
+describe("tuner pitch range", () => {
   function tone(hz: number, sr: number, n: number) {
     const buf = new Float32Array(n);
     for (let i = 0; i < n; i++) {
@@ -838,20 +838,65 @@ describe("bass tuner range", () => {
     assert.equal(yinPitchFast(tone(41.2, 48000, 2048), 48000), -1);
   });
 
+  it("rejects a clipped pitch minimum at the edge of the analysis window", () => {
+    // Guitar E2 needs more than 2048 samples on an 88.2 kHz input.
+    assert.equal(yinPitchFast(tone(82.41, 88200, 2048), 88200), -1);
+  });
+
   it("sizes the analyser so the lowest reference is in range", () => {
     assert.equal(analyserSizeFor(82.41), 2048);
     assert.equal(analyserSizeFor(41.2), 4096);
     assert.equal(analyserSizeFor(20), 8192);
   });
 
-  it("the sized window hears every bass string within 5 cents", () => {
-    const size = analyserSizeFor(41.2);
-    for (const sr of [44100, 48000]) {
-      for (const hz of [41.2, 55, 73.42, 98]) {
-        const got = yinPitchFast(tone(hz, sr, size), sr, 0.12, size >= 8192 ? 4 : 2);
-        assert.ok(got > 0, `${hz} Hz at ${sr}: no pitch`);
-        assert.ok(cents(got, hz) < 5, `${hz} Hz at ${sr}: got ${got.toFixed(2)}`);
+  it("tracks all supported open-string tunings at the capture sample rate", () => {
+    for (const instrument of ["guitar", "bass", "ukulele", "mandolin", "banjo", "violin", "lapsteel"] as const) {
+      const { openFreq, stringNames } = instrumentById(instrument);
+      for (const sr of [44100, 48000, 88200, 96000, 192000]) {
+        const { fftSize, decimate } = tunerWindow(0.7 * Math.min(...openFreq), sr);
+        for (const [index, target] of openFreq.entries()) {
+          for (const offset of [-25, 0, 25]) {
+            const hz = target * 2 ** (offset / 1200);
+            const got = detectTunerPitch(tone(hz, sr, fftSize), sr, decimate, 1200);
+            const reading = nearestString(got, openFreq, stringNames);
+            assert.equal(reading.index, index, `${instrument} ${hz} Hz at ${sr}: got ${got}`);
+            assert.ok(Math.abs(reading.cents - offset) < 5, `${hz} Hz at ${sr}: got ${reading.cents} cents`);
+          }
+        }
       }
+    }
+  });
+
+  it("tracks all 88 piano keys including flat and sharp notes at the ends of the keyboard", () => {
+    for (const sr of [44100, 48000, 96000]) {
+      const { fftSize, decimate } = tunerWindow(26, sr);
+      for (let midi = 21; midi <= 108; midi++) {
+        const offsets = midi === 21 || midi === 108 ? [-25, 0, 25] : [0];
+        for (const offset of offsets) {
+          const hz = 440 * 2 ** ((midi - 69 + offset / 100) / 12);
+          const samples = Float32Array.from({ length: fftSize }, (_, i) => {
+            const t = i / sr;
+            const phase = 2 * Math.PI * hz * t;
+            // Piano-like single note with a stronger second partial and decaying overtones.
+            return 0.25 * Math.exp(-2 * t) * Math.sin(phase)
+              + 0.38 * Math.exp(-4 * t) * Math.sin(2 * phase + 0.2)
+              + 0.18 * Math.exp(-6 * t) * Math.sin(3 * phase + 0.4)
+              + 0.07 * Math.exp(-8 * t) * Math.sin(4 * phase + 0.6);
+          });
+          const got = detectTunerPitch(samples, sr, decimate, 4400);
+          assert.ok(cents(got, hz) < 5, `key ${midi} at ${sr}: expected ${hz}, got ${got}`);
+        }
+      }
+      assert.equal(detectTunerPitch(new Float32Array(fftSize), sr, decimate, 4400), -1);
+    }
+  });
+
+  it("hears vocal notes between the reference Cs and in the upper register", () => {
+    const sr = 48000;
+    const { fftSize, decimate } = tunerWindow(50, sr);
+    for (const hz of [55, 146.83, 220, 392, 880, 1567.98, 1975.53]) {
+      const got = detectTunerPitch(tone(hz, sr, fftSize), sr, decimate, 2100);
+      assert.ok(cents(got, hz) < 5, `vocal pitch ${hz}: got ${got}`);
     }
   });
 

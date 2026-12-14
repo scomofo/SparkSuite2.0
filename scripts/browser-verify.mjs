@@ -22,7 +22,7 @@ async function waitForApp(url) {
 }
 
 async function suites(url, label) {
-  for (const name of ["studio", "microphone", "ukulele-assessment", "learning", "learning-ux", "profile-sync", "lesson-practice", "personalized", "coach"]) {
+  for (const name of ["studio", "microphone", "ukulele-assessment", "learning", "learning-ux", "learning-multitab", "profile-sync", "lesson-practice", "personalized", "coach", "stem-folder"]) {
     await run(`scripts/${name}-browser.mjs`, url, label);
   }
   await run("scripts/adult-curriculum-browser.mjs", "spark", url, label);

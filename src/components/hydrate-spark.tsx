@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouterState } from "@tanstack/react-router";
 import { authEnabled } from "@/lib/auth/client";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
+import { LEARNING_KEY } from "@/lib/spark/learning";
 import {
   PROFILE_CHANGED_EVENT,
   PROFILE_SYNC_REQUEST_EVENT,
@@ -23,6 +24,7 @@ export function HydrateSpark() {
   const refreshDay = useSpark((s) => s.refreshDay);
   const hydrateLearning = useLearning((s) => s.hydrate);
   const reloadLearning = useLearning((s) => s.reloadFromStorage);
+  const savingLearning = useLearning((s) => s.saving);
   const setSyncState = useProfileSync((s) => s.setSyncState);
   const [booted, setBooted] = useState(false);
   const [bootedUserId, setBootedUserId] = useState<string | null>(null);
@@ -109,10 +111,26 @@ export function HydrateSpark() {
   ]);
 
   useEffect(() => {
+    if (!savingLearning) return;
+    function protectPendingSave(event: BeforeUnloadEvent) {
+      if (useLearning.getState().saving) event.preventDefault();
+    }
+    window.addEventListener("beforeunload", protectPendingSave);
+    return () => window.removeEventListener("beforeunload", protectPendingSave);
+  }, [savingLearning]);
+
+  useEffect(() => {
     const controller = new AbortController();
     function refresh() {
       if (!document.hidden) refreshDay();
     }
+    function refreshLearning(event: StorageEvent) {
+      if ((event.key !== null && event.key !== LEARNING_KEY) || event.storageArea !== window.localStorage) return;
+      const learning = useLearning.getState();
+      if (event.newValue === null) learning.reloadFromStorage();
+      else learning.refreshFromStorage();
+    }
+    window.addEventListener("storage", refreshLearning, { signal: controller.signal });
     window.addEventListener("focus", refresh, { signal: controller.signal });
     document.addEventListener("visibilitychange", refresh, { signal: controller.signal });
     const timer = window.setInterval(refresh, 60_000);
@@ -189,7 +207,7 @@ export function HydrateSpark() {
     const onStorage = (event: StorageEvent) => {
       if (
         event.key === "sparksuite.v2" ||
-        event.key === "sparksuite.learning.v1" ||
+        event.key === LEARNING_KEY ||
         event.key?.startsWith("sparksuite.loop.") ||
         event.key?.startsWith("shared-phrase-v1:")
       ) onProfileChanged();

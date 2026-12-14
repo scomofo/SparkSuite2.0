@@ -19,12 +19,13 @@ export const Route = createFileRoute("/start")({ component: StartPage });
 
 function StartPage() {
   const navigate = useNavigate();
-  const { data, hydrated, configure, skipSetup } = useLearning();
+  const { data, hydrated, saving, configure, skipSetup } = useLearning();
   const active = useSpark((s) => s.instrument);
   const sparkReady = useSpark((s) => s.hydrated);
   const selectInstrument = useSpark((s) => s.selectInstrument);
   const [instrument, setInstrument] = useState<InstrumentId>(active);
   const [profile, setProfile] = useState<LearningProfile>({ experience: "new", minutes: 2 });
+  const [submitted, setSubmitted] = useState(false);
   const initialized = useRef(false);
   const ready = hydrated && sparkReady;
   useEffect(() => {
@@ -33,6 +34,9 @@ function StartPage() {
     setInstrument(active);
     setProfile(data.profiles[active] ?? { experience: "new", minutes: 2 });
   }, [ready, active, data.profiles]);
+  useEffect(() => {
+    if (submitted && !saving) void navigate({ to: "/" });
+  }, [submitted, saving, navigate]);
   const suggested = startingLesson(instrument, profile);
   const activeId = data.active[instrument];
   const hasUnfinished =
@@ -53,9 +57,9 @@ function StartPage() {
           Three choices to find a first step. Change them whenever you like; every lesson stays
           open.
         </p>
-        {!ready ? (
+        {!ready || submitted ? (
           <p role="status" className="mt-8 text-muted">
-            Finding your place…
+            {submitted ? "Preparing your next step…" : "Finding your place…"}
           </p>
         ) : (
           <form
@@ -64,7 +68,7 @@ function StartPage() {
               event.preventDefault();
               configure(instrument, profile);
               selectInstrument(instrument);
-              void navigate({ to: "/" });
+              setSubmitted(true);
             }}
           >
             <label className="flex flex-col gap-3 font-medium">
@@ -165,7 +169,7 @@ function StartPage() {
                 className="mt-2 w-full"
                 onClick={() => {
                   skipSetup(active);
-                  void navigate({ to: "/" });
+                  setSubmitted(true);
                 }}
               >
                 Skip setup

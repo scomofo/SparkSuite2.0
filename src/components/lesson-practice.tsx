@@ -62,7 +62,7 @@ function GuidedPractice({
   lesson: LearningLesson;
   exercise: LessonExercise;
 }) {
-  const { data, hydrated, storageOk, beginPractice, practiceAction } = useLearning();
+  const { data, hydrated, storageOk, saving, beginPractice, practiceAction } = useLearning();
   const sparkReady = useSpark((state) => state.hydrated);
   const selectInstrument = useSpark((state) => state.selectInstrument);
   const navigate = useNavigate();
@@ -75,6 +75,8 @@ function GuidedPractice({
   const [chosenBar, setChosenBar] = useState(0);
   const [paused, setPaused] = useState(false);
   const [stageBreak, setStageBreak] = useState(false);
+  const showPause = paused && !saving;
+  const showStageBreak = stageBreak && !saving;
   const bpm = saved?.bpm ?? exercise.bpm;
   const guide = saved?.guide ?? "notes";
   const reflecting = saved?.phase === "reflect";
@@ -100,7 +102,7 @@ function GuidedPractice({
   ]);
   useEffect(() => {
     heading.current?.focus();
-  }, [ready, hasSavedPractice, reflecting, paused, stageBreak, saved?.projectStage]);
+  }, [ready, hasSavedPractice, reflecting, showPause, showStageBreak, saved?.projectStage]);
 
   function checkIn() {
     playback.stop();
@@ -136,6 +138,9 @@ function GuidedPractice({
           </h1>
           <p className="mt-3 text-sm text-muted">From “{lesson.title}”</p>
         </header>
+        {saving ? (
+          <p role="status" className="mt-5 text-sm text-muted">Saving your practice…</p>
+        ) : null}
         {!ready ? (
           <p role="status" className="mt-8 text-muted">
             Finding your practice…
@@ -192,7 +197,7 @@ function GuidedPractice({
               aria-label="Guided exercise"
               className="my-6 rounded-xl border border-border bg-surface p-5 sm:p-7"
             >
-              {stageBreak && exercise.project && saved.projectStage !== undefined ? (
+              {showStageBreak && exercise.project && saved.projectStage !== undefined ? (
                 <>
                   <p className="studio-label">{saved.projectStage} of 3 stages saved</p>
                   <h2
@@ -219,7 +224,7 @@ function GuidedPractice({
                     Continue to {exercise.project.stages[saved.projectStage].label.toLowerCase()}
                   </Button>
                 </>
-              ) : paused ? (
+              ) : showPause ? (
                 <>
                   <h2
                     ref={heading}

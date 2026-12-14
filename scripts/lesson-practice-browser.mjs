@@ -100,6 +100,7 @@ try {
     "Check-in receives keyboard focus",
   );
   await page.getByRole("radio", { name: "I'd like another try", exact: true }).check();
+  await page.getByText("Saving your practice…", { exact: true }).waitFor({ state: "hidden" });
   await page.reload({ waitUntil: "networkidle" });
   assert.equal(
     await page.getByRole("radio", { name: "I'd like another try", exact: true }).isChecked(),
@@ -202,6 +203,7 @@ try {
 
   // Leave at the stage break, then resume through the learner's path.
   await link("Done for now").click();
+  await page.getByRole("region", { name: "Guided learning", exact: true }).waitFor();
   await link("Learn").click();
   await link("Resume guided project").click();
   await page.getByText("Project stage 2 of 3", { exact: true }).waitFor();
@@ -212,6 +214,7 @@ try {
   assert.equal((await saved()).records[project.lessonId].practice.projectStage, 1);
   assert.equal(await button("Stop guide").count(), 0, "Reloading a project never starts audio");
   await page.locator('input[name="project-choice"]').first().check();
+  await page.getByText("Saving your practice…", { exact: true }).waitFor({ state: "hidden" });
   assert.equal((await saved()).records[project.lessonId].practice.projectChoice, 0);
   await page.reload({ waitUntil: "networkidle" });
   assert.equal(await page.locator('input[name="project-choice"]').first().isChecked(), true);
@@ -268,6 +271,7 @@ try {
   await noOverflow();
   await button("Save and stop").click();
   await link("Done for now").click();
+  await page.getByRole("region", { name: "Guided learning", exact: true }).waitFor();
   await link("Learn").click();
   await page.getByLabel("Learning instrument").selectOption("piano");
   await page.getByLabel("Learning instrument").selectOption("guitar");

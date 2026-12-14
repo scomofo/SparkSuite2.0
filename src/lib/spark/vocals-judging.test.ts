@@ -110,6 +110,30 @@ describe("vocals hold judging", () => {
     assert.equal(judge.passes(), false);
   });
 
+  it("singing only the last 50 ms of a four-second hold fails", () => {
+    const judge = new VocalHoldJudge(60, 0, 4000);
+    for (let t = 0; t <= 4000; t += 50) {
+      judge.observe(t, t >= 3950 ? freqAt(60) : null);
+    }
+    assert.equal(judge.passes(), false);
+  });
+
+  it("isolated pitch readings across a stalled capture cannot cover the silence between them", () => {
+    const judge = new VocalHoldJudge(60, START, END);
+    for (const t of [START, START + 50, END - 50, END]) judge.observe(t, freqAt(60));
+    assert.equal(judge.passes(), false);
+  });
+
+  it("scores short and long holds when most animation frames have no new pitch yet", () => {
+    for (const duration of [400, 4000]) {
+      const judge = new VocalHoldJudge(60, 100, 100 + duration);
+      for (let t = 0; t <= 100 + duration; t += 16) {
+        judge.observe(t, t % 64 === 0 ? freqAt(60) : null);
+      }
+      assert.equal(judge.passes(), true);
+    }
+  });
+
   it("silence for the whole window fails", () => {
     const judge = runHold(() => null);
     assert.equal(judge.samples, 0);

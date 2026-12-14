@@ -298,15 +298,18 @@ export function SessionPlayer() {
   micWindowMsRef.current = item?.windowMs ?? 230;
   micBpmRef.current = item?.bpm ?? 60;
 
-  useEffect(() => () => {
-    pauseSession();
+  const releaseMic = useCallback(() => {
     micRequestRef.current += 1;
     micStopRef.current?.();
     micStopRef.current = null;
+  }, []);
+
+  useEffect(() => () => {
+    pauseSession();
+    releaseMic();
     cancelAnimationFrame(raf.current);
-    cancelAnimationFrame(micFrameRef.current);
     for (const id of modelTimers.current) window.clearTimeout(id);
-  }, [pauseSession]);
+  }, [pauseSession, releaseMic]);
 
   useEffect(() => {
     if (session && isSessionDone(session)) {
@@ -315,7 +318,7 @@ export function SessionPlayer() {
     }
   }, [session, finishDay, navigate]);
 
-  const resetItem = useCallback(() => {
+  const resetItem = useCallback((keepChoices = false) => {
     setPhase("intro");
     setFlash(null);
     setLastVerdict(null);
@@ -329,8 +332,10 @@ export function SessionPlayer() {
     setLastDetectedPitch(null);
     setLiveChord(item?.chords[0] ?? "");
     setModeling(false);
-    setCreatePick(null);
-    setListenPick(null);
+    if (!keepChoices) {
+      setCreatePick(null);
+      setListenPick(null);
+    }
     setVisualOnly(false);
     visualOnlyRef.current = false;
     consumed.current = new Set();
@@ -579,9 +584,8 @@ export function SessionPlayer() {
 
   const startAcousticMic = useCallback(async (selectedDeviceId?: string) => {
     if (!requiresMicInput) return;
-    const request = ++micRequestRef.current;
-    micStopRef.current?.();
-    micStopRef.current = null;
+    releaseMic();
+    const request = micRequestRef.current;
     setMicStatus("starting");
     setMicLevel(0);
     setMicError(null);
@@ -595,6 +599,10 @@ export function SessionPlayer() {
       isCurrent: (candidate) => candidate === micRequestRef.current,
       isSecureContext: window.isSecureContext,
     });
+    if (request !== micRequestRef.current) {
+      if (init.status === "started") init.mic.stop();
+      return;
+    }
     if (init.status === "superseded") return;
     if (init.status === "blocked") {
       setMicStatus("blocked");
@@ -604,13 +612,33 @@ export function SessionPlayer() {
     const mic = init.mic;
 
     const audioTrack = mic.stream.getAudioTracks()[0];
-    setMicInputName(audioTrack?.label || "Default microphone");
-    setMicDeviceId(activeInputDeviceId(audioTrack?.getSettings().deviceId, selectedDeviceId));
-    const devices = await listAudioInputs(() => navigator.mediaDevices.enumerateDevices());
-    if (request !== micRequestRef.current) {
+    const inputEnded = () => {
+      if (request !== micRequestRef.current) return;
+      releaseMic();
+      if (phaseRef.current === "countin" || phaseRef.current === "play") {
+        cancelAnimationFrame(raf.current);
+        pauseSession();
+        resetItem(true);
+        setCombo(0);
+      }
+      setMicLevel(0);
+      setMicStatus("blocked");
+      setMicError("Microphone disconnected. Reconnect it and enable the microphone, or continue without mic.");
+    };
+    micStopRef.current = () => {
+      cancelAnimationFrame(micFrameRef.current);
+      audioTrack?.removeEventListener("ended", inputEnded);
       mic.stop();
+    };
+    if (!audioTrack || audioTrack.readyState === "ended") {
+      inputEnded();
       return;
     }
+    audioTrack.addEventListener("ended", inputEnded);
+    setMicInputName(audioTrack.label || "Default microphone");
+    setMicDeviceId(activeInputDeviceId(audioTrack.getSettings().deviceId, selectedDeviceId));
+    const devices = await listAudioInputs(() => navigator.mediaDevices.enumerateDevices());
+    if (request !== micRequestRef.current) return;
     setMicDevices(devices);
 
     mic.analyser.smoothingTimeConstant = 0.2;
@@ -629,10 +657,6 @@ export function SessionPlayer() {
     let activeItemId = micItemIdRef.current;
     let lastMeterUpdate = Number.NEGATIVE_INFINITY;
     let recognizedEvents = 0;
-    micStopRef.current = () => {
-      cancelAnimationFrame(micFrameRef.current);
-      mic.stop();
-    };
     setMicLevel(0);
     setMicStatus("listening");
 
@@ -859,7 +883,7 @@ export function SessionPlayer() {
       micFrameRef.current = requestAnimationFrame(loop);
     };
     micFrameRef.current = requestAnimationFrame(loop);
-  }, [requiresMicInput]);
+  }, [pauseSession, releaseMic, requiresMicInput, resetItem]);
 
   const stopAcousticMic = useCallback(() => {
     if (phaseRef.current === "play" && requiresMicInputRef.current) {
@@ -871,20 +895,19 @@ export function SessionPlayer() {
       missesRef.current = 0;
       setCombo(0);
     }
-    micRequestRef.current += 1;
-    micStopRef.current?.();
-    micStopRef.current = null;
+    releaseMic();
     setMicStatus("off");
     setMicLevel(0);
     setMicError(null);
-  }, []);
+  }, [releaseMic]);
 
   const beginVisualOnly = useCallback(() => {
     if (!requiresMicInput || needsPickRef.current || modeling) return;
+    stopAcousticMic();
     visualOnlyRef.current = true;
     setVisualOnly(true);
     beginPlay();
-  }, [beginPlay, modeling, requiresMicInput]);
+  }, [beginPlay, modeling, requiresMicInput, stopAcousticMic]);
 
   useEffect(() => {
     if (phase !== "play" || !item) return;
@@ -977,7 +1000,7 @@ export function SessionPlayer() {
     const nextSurface = nextItem?.surface ?? inst.surface;
     const nextNeedsMic = nextItem !== null &&
       (nextSurface === "strings" || nextSurface === "keys" || nextSurface === "pads" || nextSurface === "voice");
-    if (!nextNeedsMic && micStatus === "listening") stopAcousticMic();
+    if (micStatus === "starting" || (!nextNeedsMic && micStatus === "listening")) stopAcousticMic();
     if (!s || isSessionDone(s)) {
       finishDay();
       void navigate({ to: "/results" });
@@ -995,7 +1018,7 @@ export function SessionPlayer() {
     const nextSurface = nextItem?.surface ?? inst.surface;
     const nextNeedsMic = nextItem !== null &&
       (nextSurface === "strings" || nextSurface === "keys" || nextSurface === "pads" || nextSurface === "voice");
-    if (!nextNeedsMic && micStatus === "listening") stopAcousticMic();
+    if (micStatus === "starting" || (!nextNeedsMic && micStatus === "listening")) stopAcousticMic();
     if (!s || isSessionDone(s)) {
       finishDay();
       void navigate({ to: "/results" });
@@ -1276,7 +1299,7 @@ export function SessionPlayer() {
                   {micStatus !== "listening" ? (
                     <Button
                       variant="ghost"
-                      disabled={modeling || Boolean(needsPick) || micStatus === "starting"}
+                      disabled={modeling || Boolean(needsPick)}
                       onClick={beginVisualOnly}
                     >
                       Continue without mic (unscored)

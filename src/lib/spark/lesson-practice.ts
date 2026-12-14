@@ -1678,7 +1678,7 @@ export const LESSON_EXERCISES: LessonExercise[] = [
     beats: 8,
     goal: "Pick the four open courses in G–D–A–E order, twice.",
     setup:
-      "Start at the thickest pair. Let the pick pass through both strings of each course in one motion.",
+      "First use the mandolin tuner to match both strings of each pair to G3, D4, A4 and E5, from thickest to thinnest. For this exercise, let the pick pass through both strings of each tuned pair in one motion.",
     hint: "Name one course at a time with the guide stopped. Listen for one sound from each pair.",
     takeaway: "G–D–A–E names the courses from thickest to thinnest. Each pair plays as one string.",
     cues: repeat(

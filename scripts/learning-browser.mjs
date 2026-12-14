@@ -80,6 +80,7 @@ try {
   assert.equal(await finish.isDisabled(), true, "A wrong answer cannot finish");
   await page.getByText("Not quite yet. Here's the useful bit to revisit.", { exact: true }).waitFor();
   await page.getByRole("radio", { name: "A string played without fretting", exact: true }).check();
+  await page.getByText("Saving your learning progress…", { exact: true }).waitFor({ state: "hidden" });
   await page.reload({ waitUntil: "networkidle" });
   assert.equal(
     await page
@@ -144,6 +145,8 @@ try {
   await page.getByRole("button", { name: "Save and stop", exact: true }).click();
   await page.getByRole("heading", { name: "That step counts.", exact: true }).waitFor();
   await page.getByRole("link", { name: "Done for now", exact: true }).click();
+  // The shared navigation is still visible while the router loads the home page.
+  await page.getByRole("link", { name: "Resume learning", exact: true }).waitFor();
   await page.getByRole("link", { name: "Learn", exact: true }).click();
   // Returning from the home page resumes the saved lesson directly instead of
   // landing on the learning overview; wait for the resumed lesson itself.

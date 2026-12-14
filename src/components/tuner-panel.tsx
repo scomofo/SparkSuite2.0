@@ -1,244 +1,186 @@
-import { useEffect, useRef, useState } from "react";
-import { pluck, pianoTone, drumHit, unlockAudio } from "@/lib/spark/audio";
-import { instrumentById } from "@/lib/spark/instruments";
-import { analyserSizeFor, nearestString, startMicAnalyser, yinPitchFast } from "@/lib/spark/tuner";
+import { useState } from "react";
+import { pluck, pluckDuration, pianoTone } from "@/lib/spark/audio";
+import { frequencyToMidi } from "@/lib/spark/acoustic-input";
+import { midiToFreq, type InstrumentDef } from "@/lib/spark/instruments";
+import { noteName } from "@/lib/spark/theory";
+import { nearestString } from "@/lib/spark/tuner";
+import { useTunerMic } from "@/components/use-tuner-mic";
 import { Button } from "@/components/ui/button";
 import { MicSignalMeter } from "@/components/mic-signal-meter";
-import { rmsLevel } from "@/lib/spark/strum-detection";
-import { DrumPads } from "@/components/drum-pads";
-import { useSpark } from "@/store/spark";
 import { cn } from "@/lib/utils";
 
-function refsFor(id: ReturnType<typeof instrumentById>["id"]) {
-  const inst = instrumentById(id);
-  if (id === "piano" || id === "vocals") {
-    return {
-      names: ["C3", "C4", "C5"],
-      freqs: [130.81, 261.63, 523.25],
-    };
-  }
-  return { names: inst.stringNames, freqs: inst.openFreq };
+function pitchName(hz: number) {
+  const midi = frequencyToMidi(hz);
+  return noteName(midi % 12) + (Math.floor(midi / 12) - 1);
 }
 
-export function TunerPanel() {
-  const instrument = useSpark((s) => s.instrument);
-  const inst = instrumentById(instrument);
-  const refs = refsFor(instrument);
-  // Bass low E is 41.2 Hz; a 2048-sample window cannot resolve it (floor ≈ 47 Hz
-  // at 48 kHz). Size the window from the lowest reference; a very long window
-  // decimates harder so the per-tick cost stays bounded.
-  const lowestRef = Math.min(...refs.freqs);
-  const fftSize = analyserSizeFor(lowestRef);
-  const decimate = fftSize >= 8192 ? 4 : 2;
-  const [cents, setCents] = useState(0);
-  const [name, setName] = useState("-");
-  const [freqHz, setFreqHz] = useState<number | null>(null);
-  const [targetHz, setTargetHz] = useState<number | null>(null);
-  const [live, setLive] = useState(false);
-  const [micLevel, setMicLevel] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const stopRef = useRef<(() => void) | null>(null);
-  const raf = useRef(0);
+export function TunerPanel({ inst }: { inst: InstrumentDef }) {
+  const instrument = inst.id;
+  const isString = inst.surface === "strings";
+  const freqs = isString ? inst.openFreq : [130.81, 261.63, 523.25];
+  const mic = useTunerMic(
+    isString ? Math.min(...freqs) * 0.7 : instrument === "piano" ? 26 : 50,
+    isString ? 1200 : instrument === "piano" ? 4400 : 2100,
+  );
+  const [locked, setLocked] = useState<number | null>(null);
+  const active = mic.status === "live" || mic.status === "starting";
+  const detected = isString && mic.hz !== null ? nearestString(mic.hz, freqs).index : null;
+  const index = locked ?? detected;
+  const target =
+    index !== null ? freqs[index] : mic.hz !== null ? midiToFreq(frequencyToMidi(mic.hz)) : null;
+  const cents = mic.hz !== null && target ? 1200 * Math.log2(mic.hz / target) : null;
+  const inTune = cents !== null && Math.abs(cents) < 8;
 
-  useEffect(() => {
-    const id = raf;
-    return () => {
-      stopRef.current?.();
-      cancelAnimationFrame(id.current);
-    };
-  }, []);
-
-  async function listen() {
-    // Stop any previous mic before opening a new one — otherwise tracks leak.
-    stopRef.current?.();
-    unlockAudio();
-    const mic = await startMicAnalyser(fftSize);
-    if (!mic) {
-      setError("Microphone blocked. Use the reference pitches below.");
-      return;
+  function playReference(i: number) {
+    const f = freqs[i];
+    setLocked(i);
+    if (isString) {
+      mic.pauseForReference(pluckDuration(f));
+      pluck(f, undefined, 0.55);
+    } else {
+      mic.pauseForReference(1.5);
+      pianoTone(f, undefined, 0.4);
     }
-    setError(null);
-    setLive(true);
-    stopRef.current = () => {
-      cancelAnimationFrame(raf.current);
-      mic.stop();
-      setLive(false);
-      setMicLevel(0);
-    };
-    const buf = new Float32Array(mic.analyser.fftSize);
-    let last = 0;
-    const loop = (ts: number) => {
-      if (ts - last >= 80) {
-        last = ts;
-        mic.analyser.getFloatTimeDomainData(buf);
-        setMicLevel(rmsLevel(buf));
-        const hz = yinPitchFast(buf, mic.ctx.sampleRate, 0.12, decimate);
-        if (hz > lowestRef * 0.7 && hz < 1200) {
-          const n = nearestString(hz, refs.freqs, refs.names);
-          if (n.index >= 0 && Number.isFinite(n.cents)) {
-            setName(n.name);
-            setCents(Math.max(-50, Math.min(50, n.cents)));
-            setFreqHz(hz);
-            setTargetHz(refs.freqs[n.index] ?? null);
-          }
-        }
-      }
-      raf.current = requestAnimationFrame(loop);
-    };
-    raf.current = requestAnimationFrame(loop);
   }
 
-  const inTune = Math.abs(cents) < 8;
-  const cols = Math.min(6, Math.max(2, refs.names.length));
-
-  if (inst.surface === "pads") {
-    return (
-      <div className="flex flex-col items-center gap-6">
-        <p className="text-center text-sm text-muted">Tap a pad for a reference hit. No mic needed.</p>
-        <DrumPads active={null} onHit={(i) => drumHit(i)} />
-      </div>
-    );
+  let feedback = "Mic off";
+  if (mic.status === "starting") feedback = "Waiting for microphone permission";
+  if (mic.status === "live") feedback = isString ? "Play one open string" : "Sound one note";
+  if (cents !== null) {
+    if (inTune) feedback = "In tune";
+    else if (isString && Math.abs(cents) >= 600) feedback = "Check the string and octave";
+    else if (inst.surface === "keys") feedback = cents < 0 ? "Below target" : "Above target";
+    else if (isString) feedback = cents < 0 ? "Flat · tune up" : "Sharp · tune down";
+    else feedback = cents < 0 ? "Flat · sing higher" : "Sharp · sing lower";
   }
 
   return (
-    <div className="flex flex-col items-center gap-6">
-      <div className="relative h-36 w-full max-w-sm rounded-xl border border-border bg-surface p-4 shadow-sm">
-        <div className="absolute inset-x-6 top-1/2 h-px bg-border" />
-        <div className="absolute left-1/2 top-6 h-16 w-0.5 bg-accent/60" />
-        <div
-          className={cn(
-            "absolute top-8 size-5 -translate-x-1/2 rounded-full transition-all duration-100 shadow-md",
-            inTune && live ? "bg-good ring-4 ring-good/20 scale-110" : "bg-accent",
-          )}
-          style={{ left: `${50 + cents * 0.8}%` }}
-        />
-        <div className="absolute inset-x-0 bottom-3 text-center">
-          <p className="font-display text-4xl font-semibold tracking-tight">{name}</p>
-          {inTune && live && name !== "-" ? (
-            <span className="mt-1 inline-block rounded-full bg-good/15 px-2 py-0.5 text-xs font-medium text-good">
-              In Tune
-            </span>
+    <div className="space-y-5">
+      <div className="rounded-xl border border-border bg-surface px-5 py-4 text-center">
+        <p className="text-xs text-muted">
+          {locked === null ? "Auto-detect" : "Target"}
+          {target ? " · " + pitchName(target) : ""}
+        </p>
+        <p className="mt-1 font-display text-4xl font-semibold tabular-nums">
+          {mic.hz !== null ? pitchName(mic.hz) : "—"}
+        </p>
+        <p
+          role="status"
+          className={cn("mt-1 text-sm font-medium", inTune ? "text-good" : "text-fg")}
+        >
+          {feedback}
+        </p>
+        <div aria-hidden="true" className="relative mx-1 my-3 h-5">
+          <div className="absolute inset-x-0 top-1/2 h-px bg-border" />
+          <div className="absolute left-1/2 top-0 h-full w-px bg-accent" />
+          {cents !== null ? (
+            <div
+              className={cn(
+                "absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full",
+                inTune ? "bg-good" : "bg-ember",
+              )}
+              style={{ left: 50 + Math.max(-50, Math.min(50, cents)) * 0.96 + "%" }}
+            />
           ) : null}
         </div>
+        <div className="flex justify-between gap-2 text-xs text-muted tabular-nums">
+          <span>Flat</span>
+          <span>
+            {cents !== null && mic.hz !== null
+              ? (Math.round(cents) > 0 ? "+" : "") +
+                Math.round(cents) +
+                " cents · " +
+                mic.hz.toFixed(1) +
+                " Hz"
+              : "0 cents at center"}
+          </span>
+          <span>Sharp</span>
+        </div>
       </div>
-      <div className="flex items-center gap-4 text-sm text-muted tabular">
-        <p>{cents > 0 ? `+${cents.toFixed(0)}` : cents.toFixed(0)} cents</p>
-        {freqHz != null ? (
-          <>
-            <span className="text-border">·</span>
-            <p>{freqHz.toFixed(1)} Hz</p>
-          </>
+      <div className="space-y-2">
+        <Button
+          className="w-full"
+          variant={active ? "secondary" : "primary"}
+          onClick={() => (active ? mic.stop() : void mic.start())}
+        >
+          {mic.status === "starting"
+            ? "Cancel mic request"
+            : active
+              ? "Stop mic"
+              : "Listen with mic"}
+        </Button>
+        {mic.error ? (
+          <p role="alert" className="text-sm text-warn">
+            {mic.error} You can still tune by ear below.
+          </p>
         ) : null}
-        {targetHz != null ? (
-          <>
-            <span className="text-border">·</span>
-            <p className="text-dim">target {targetHz.toFixed(1)} Hz</p>
-          </>
-        ) : null}
+        {mic.status === "live" ? <MicSignalMeter level={mic.level} context="tuner" /> : null}
       </div>
-      {error ? <p className="text-center text-sm text-warn">{error}</p> : null}
-      <Button variant={live ? "secondary" : "primary"} onClick={() => (live ? stopRef.current?.() : void listen())}>
-        {live ? "Stop mic" : "Listen with mic"}
-      </Button>
-      {live ? <MicSignalMeter level={micLevel} /> : null}
-      <div
-        className="grid w-full gap-2"
-        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
-        role="group"
-        aria-label="Reference pitches"
-      >
-        {refs.names.map((n, i) => {
-          const isSelected = name === n;
-          return (
+
+      <section aria-label="Tuning targets">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-lg font-semibold">
+            {instrument === "mandolin" ? "Choose a course" : "Choose a target"}
+          </h2>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-pressed={locked === null}
+            onClick={() => setLocked(null)}
+          >
+            Auto-detect
+          </Button>
+        </div>
+        <p className="mb-3 text-sm text-muted">
+          Tap a note to hear it and keep the tuner on that pitch.
+        </p>
+        <div
+          className="grid gap-1.5"
+          style={{ gridTemplateColumns: "repeat(" + freqs.length + ", minmax(0, 1fr))" }}
+          role="group"
+          aria-label="Reference pitches"
+        >
+          {freqs.map((f, i) => (
             <button
-              key={`${n}-${i}`}
+              key={i}
               type="button"
-              aria-pressed={isSelected}
-              aria-label={`Play reference pitch ${n}`}
-              onClick={() => {
-                unlockAudio();
-                const f = refs.freqs[i] ?? 261.63;
-                if (instrument === "piano" || instrument === "vocals") pianoTone(f, undefined, 0.4);
-                else pluck(f, undefined, 0.55);
-                setName(n);
-                setCents(0);
-                setFreqHz(f);
-                setTargetHz(f);
-              }}
+              aria-pressed={locked === i}
+              aria-label={"Play reference and tune to " + pitchName(f)}
+              onClick={() => playReference(i)}
               className={cn(
-                "flex h-12 flex-col items-center justify-center rounded-lg border text-sm font-medium transition-colors",
-                isSelected
-                  ? "border-ember bg-raised text-ember shadow-xs"
-                  : "border-border bg-surface text-fg hover:border-ember/50 hover:bg-raised",
+                "flex min-h-14 flex-col items-center justify-center rounded-lg border text-sm font-semibold",
+                index === i
+                  ? "border-ember bg-raised text-ember"
+                  : "border-border bg-surface text-fg hover:border-ember/50",
               )}
             >
-              <span>{n}</span>
-              <span className="text-[10px] text-dim">{refs.freqs[i]?.toFixed(1)} Hz</span>
+              {instrument === "mandolin" ? (
+                <span className="mb-1 mt-2 flex h-5 items-stretch gap-1" aria-hidden="true">
+                  <span className="rounded-full bg-current" style={{ width: 2.5 - i * 0.5 }} />
+                  <span className="rounded-full bg-current" style={{ width: 2.5 - i * 0.5 }} />
+                </span>
+              ) : null}
+              <span>{pitchName(f)}</span>
+              <span className="text-[10px] font-normal text-muted tabular-nums">
+                {f.toFixed(1)} Hz
+              </span>
             </button>
-          );
-        })}
-      </div>
-      <p className="text-center text-xs text-dim">
-        {instrument === "vocals"
-          ? "Hum the reference, then listen. Mic is optional."
-          : "Reference pitches play even without the instrument. Mic is optional."}
-      </p>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }
 
 /** Compact live cents vs a target pitch — used in the vocal session. */
 export function PitchMatch({ targetFreq, targetName }: { targetFreq: number; targetName: string }) {
-  const [cents, setCents] = useState<number | null>(null);
-  const [live, setLive] = useState(false);
-  const [micLevel, setMicLevel] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const stopRef = useRef<(() => void) | null>(null);
-  const raf = useRef(0);
-
-  useEffect(() => {
-    const id = raf;
-    return () => {
-      stopRef.current?.();
-      cancelAnimationFrame(id.current);
-    };
-  }, []);
-
-  async function listen() {
-    stopRef.current?.();
-    setError(null);
-    setMicLevel(0);
-    unlockAudio();
-    const mic = await startMicAnalyser();
-    if (!mic) {
-      setError("Microphone blocked or unavailable. Check browser permission and input selection.");
-      return;
-    }
-    setLive(true);
-    stopRef.current = () => {
-      cancelAnimationFrame(raf.current);
-      mic.stop();
-      setLive(false);
-      setCents(null);
-      setMicLevel(0);
-    };
-    const buf = new Float32Array(mic.analyser.fftSize);
-    let last = 0;
-    const loop = (ts: number) => {
-      if (ts - last >= 80) {
-        last = ts;
-        mic.analyser.getFloatTimeDomainData(buf);
-        setMicLevel(rmsLevel(buf));
-        const hz = yinPitchFast(buf, mic.ctx.sampleRate);
-        if (hz > 80 && hz < 900 && Number.isFinite(targetFreq) && targetFreq > 0) {
-          setCents(Math.max(-50, Math.min(50, 1200 * Math.log2(hz / targetFreq))));
-        }
-      }
-      raf.current = requestAnimationFrame(loop);
-    };
-    raf.current = requestAnimationFrame(loop);
-  }
-
+  const mic = useTunerMic(80, 900);
+  const live = mic.status === "live";
+  const starting = mic.status === "starting";
+  const cents =
+    mic.hz != null && Number.isFinite(targetFreq) && targetFreq > 0
+      ? 1200 * Math.log2(mic.hz / targetFreq)
+      : null;
   const inTune = cents != null && Math.abs(cents) < 20;
 
   return (
@@ -251,23 +193,33 @@ export function PitchMatch({ targetFreq, targetName }: { targetFreq: number; tar
         <div className="absolute left-1/2 top-1 h-8 w-px bg-accent" />
         {cents != null ? (
           <div
-            className={cn("absolute top-2 size-3 -translate-x-1/2 rounded-full", inTune ? "bg-good" : "bg-ember")}
-            style={{ left: `${50 + cents * 0.8}%` }}
+            className={cn(
+              "absolute top-2 size-3 -translate-x-1/2 rounded-full",
+              inTune ? "bg-good" : "bg-ember",
+            )}
+            style={{ left: `${50 + Math.max(-50, Math.min(50, cents)) * 0.8}%` }}
           />
         ) : null}
       </div>
-      {error ? <p className="text-center text-xs text-warn">{error}</p> : null}
+      {mic.error ? (
+        <p role="alert" className="text-center text-xs text-warn">
+          {mic.error}
+        </p>
+      ) : null}
       <Button
         size="sm"
         variant={live ? "secondary" : "ghost"}
-        onClick={() => (live ? stopRef.current?.() : void listen())}
+        onClick={() => (live || starting ? mic.stop() : void mic.start())}
       >
-        {live ? "Stop mic" : "Match with mic"}
+        {live ? "Stop mic" : starting ? "Cancel mic request" : "Match with mic"}
       </Button>
-      {live ? <MicSignalMeter level={micLevel} /> : null}
+      {live ? <MicSignalMeter level={mic.level} context="tuner" /> : null}
       <button
         type="button"
-        onClick={() => pianoTone(targetFreq, undefined, 0.35)}
+        onClick={() => {
+          mic.pauseForReference(1.5);
+          pianoTone(targetFreq, undefined, 0.35);
+        }}
         className="text-xs text-muted underline-offset-2 hover:text-fg hover:underline"
       >
         Hear the drone
