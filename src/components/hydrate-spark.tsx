@@ -8,6 +8,7 @@ import {
   PROFILE_SYNC_REQUEST_EVENT,
   type ProfileSyncChoice,
 } from "@/lib/spark/profile-events";
+import { recoverInterruptedProfile, withProfileRestoreLock } from "@/lib/spark/profile-snapshot";
 import { synchronizeProfile } from "@/lib/spark/profile-sync-client";
 import { useLearning } from "@/store/learning";
 import { useProfileSync } from "@/store/profile-sync";
@@ -33,25 +34,28 @@ export function HydrateSpark() {
   useEffect(() => {
     let cancelled = false;
 
-    // Hydrate this computer immediately. A slow or unavailable auth endpoint
-    // must never keep the learner out of their locally saved practice.
-    hydrate();
-    hydrateLearning();
-    setBootedUserId(userId);
-    setBooted(true);
-
-    if (authEnabled && isPending) {
-      setSyncState({
-        status: "checking",
-        userId: null,
-        message: "Checking sign-in. Your local progress remains available.",
-      });
-      return () => {
-        cancelled = true;
-      };
-    }
-
     async function initialize() {
+      // Repair a closed-tab restore before either store reads its live values.
+      let storage: Storage | undefined;
+      try { storage = window.localStorage; } catch { /* blocked site storage */ }
+      if (storage) {
+        const available = storage;
+        await withProfileRestoreLock(() => recoverInterruptedProfile(available));
+      }
+      if (cancelled) return;
+      hydrate();
+      hydrateLearning();
+      setBootedUserId(userId);
+      setBooted(true);
+
+      if (authEnabled && isPending) {
+        setSyncState({
+          status: "checking",
+          userId: null,
+          message: "Checking sign-in. Your local progress remains available.",
+        });
+        return;
+      }
       if (authEnabled && userId && !userIsDevFallback) {
         setSyncState({
           status: "checking",

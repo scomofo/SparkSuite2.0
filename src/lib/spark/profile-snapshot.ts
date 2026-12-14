@@ -122,38 +122,78 @@ export function sanitizeProfileSnapshot(raw: unknown): ProfileSnapshot | null {
   return { version: PROFILE_SNAPSHOT_VERSION, suite, learning, checkpoints, sharedPhrases };
 }
 
+export const PROFILE_RESTORE_JOURNAL = "sparksuite.restore.pending.v1";
+
+/** A page opening during a live restore must wait for its commit or rollback. */
+export async function withProfileRestoreLock<T>(action: () => T): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request(PROFILE_RESTORE_JOURNAL, action);
+  }
+  return action();
+}
+
+/** Restore the previous live keys after a tab was closed in the middle of a write. */
+export function recoverInterruptedProfile(storage: Storage): void {
+  let raw: string | null;
+  try { raw = storage.getItem(PROFILE_RESTORE_JOURNAL); }
+  catch { return; } // Reading site data can be disabled independently of accessing window.localStorage.
+  if (raw === null) return;
+  const entries: unknown = JSON.parse(raw);
+  const allowed = new Set([
+    SUITE_STORAGE_KEY, LEARNING_STORAGE_KEY, "shared-phrase-v1:theory",
+    ...INSTRUMENTS.flatMap(({ id }) => [`sparksuite.loop.${id}`, `shared-phrase-v1:${id}`]),
+  ]);
+  if (!Array.isArray(entries) || entries.some(entry => !Array.isArray(entry) || entry.length !== 2 ||
+      !allowed.has(entry[0]) || (entry[1] !== null && typeof entry[1] !== "string"))) {
+    throw new Error("Cannot read the pending profile recovery. Your saved backup has been preserved.");
+  }
+  const changed = (entries as [string, string | null][]).filter(([key, value]) => storage.getItem(key) !== value);
+  // Free space first. The journal survives another interruption during recovery.
+  for (const [key] of changed) storage.removeItem(key);
+  for (const [key, value] of changed) if (value !== null) storage.setItem(key, value);
+  storage.removeItem(PROFILE_RESTORE_JOURNAL);
+}
+
 export function applyProfileSnapshot(snapshot: ProfileSnapshot): void {
   if (typeof localStorage === "undefined") throw new Error("Browser storage is unavailable.");
-  // Keep a recovery copy before replacing local progress. This key is local-only
-  // and is intentionally never included in cloud snapshots or exported backups.
+  recoverInterruptedProfile(localStorage);
+  const validated = sanitizeProfileSnapshot(snapshot);
+  if (!validated) throw new Error("Invalid SparkSuite profile.");
+  const desired = new Map<string, string | null>([
+    [SUITE_STORAGE_KEY, JSON.stringify(validated.suite)],
+    [LEARNING_STORAGE_KEY, JSON.stringify(validated.learning)],
+  ]);
+  for (const { id } of INSTRUMENTS) desired.set(`sparksuite.loop.${id}`, validated.checkpoints[id] ?? null);
+  for (const key of [...INSTRUMENTS.map(({ id }) => id), "theory"] as SharedPhraseKey[]) {
+    const phrase = validated.sharedPhrases[key];
+    desired.set(`shared-phrase-v1:${key}`, phrase ? JSON.stringify(phrase) : null);
+  }
+  const changes = Array.from(desired, ([key, value]) => ({
+    key, value, previous: localStorage.getItem(key),
+  })).filter(({ value, previous }) => value !== previous);
+  if (changes.length === 0) return;
+
+  // The recovery copy is mandatory. A failure here leaves every live key intact.
+  localStorage.setItem(PROFILE_RECOVERY_KEY, JSON.stringify(captureProfileSnapshot()));
+  // Keep exact prior strings until every live write commits. Startup rolls an
+  // interrupted restore back before reading either progress store.
+  localStorage.setItem(PROFILE_RESTORE_JOURNAL, JSON.stringify(changes.map(({ key, previous }) => [key, previous])));
   try {
-    const current = captureProfileSnapshot();
-    localStorage.setItem(PROFILE_RECOVERY_KEY, JSON.stringify(current));
-  } catch {
-    // The current state can still be replaced if the browser has no spare quota.
-  }
-  const previousSuite = localStorage.getItem(SUITE_STORAGE_KEY);
-  if (previousSuite && previousSuite !== JSON.stringify(snapshot.suite)) {
-    try {
-      JSON.parse(previousSuite);
-      localStorage.setItem("sparksuite.v2.bak", previousSuite);
-    } catch {
-      // Do not replace a known-good backup with corrupt data.
+    for (const change of changes) {
+      if (change.value === null) localStorage.removeItem(change.key);
+      else localStorage.setItem(change.key, change.value);
     }
+    localStorage.removeItem(PROFILE_RESTORE_JOURNAL);
+  } catch (error) {
+    recoverInterruptedProfile(localStorage);
+    throw error;
   }
-  localStorage.setItem(SUITE_STORAGE_KEY, JSON.stringify(snapshot.suite));
-  localStorage.setItem(LEARNING_STORAGE_KEY, JSON.stringify(snapshot.learning));
-  for (const instrument of INSTRUMENTS) {
-    const key = `sparksuite.loop.${instrument.id}`;
-    const text = snapshot.checkpoints[instrument.id];
-    if (text) localStorage.setItem(key, text);
-    else localStorage.removeItem(key);
-  }
-  for (const key of [...INSTRUMENTS.map((instrument) => instrument.id), "theory"] as SharedPhraseKey[]) {
-    const storageKey = `shared-phrase-v1:${key}`;
-    const phrase = snapshot.sharedPhrases[key];
-    if (phrase) localStorage.setItem(storageKey, JSON.stringify(phrase));
-    else localStorage.removeItem(storageKey);
+  const priorSuite = changes.find(({ key }) => key === SUITE_STORAGE_KEY)?.previous;
+  if (priorSuite) {
+    try {
+      JSON.parse(priorSuite);
+      localStorage.setItem("sparksuite.v2.bak", priorSuite);
+    } catch { /* The complete profile recovery copy remains available. */ }
   }
 }
 
@@ -417,7 +457,11 @@ export function parseProfileBackup(text: string): ProfileSnapshot | null {
   if (text.length > 1_000_000) return null;
   try {
     const raw = JSON.parse(text) as Record<string, unknown>;
-    const snapshot = sanitizeProfileSnapshot(raw.profile ?? raw);
+    if (!raw || typeof raw !== "object") return null;
+    if ("format" in raw && (raw.format !== "sparksuite-profile-backup" || raw.version !== PROFILE_SNAPSHOT_VERSION)) return null;
+    const payload = ("profile" in raw ? raw.profile : raw) as Partial<ProfileSnapshot> | null;
+    if (!payload?.suite || typeof payload.suite !== "object" || !payload.learning || typeof payload.learning !== "object") return null;
+    const snapshot = sanitizeProfileSnapshot(payload);
     return snapshot;
   } catch {
     return null;

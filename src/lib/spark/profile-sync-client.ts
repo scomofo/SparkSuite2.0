@@ -2,6 +2,9 @@ import { getCloudProfile, saveCloudProfile } from "./profile-sync-api";
 import { useLearning } from "@/store/learning";
 import {
   applyProfileSnapshot,
+  recoverInterruptedProfile,
+  withProfileRestoreLock,
+  captureProfileSnapshot,
   captureProfileSnapshot as readPersistedProfile,
   mergeProfileSnapshots,
   parseProfileBackup,
@@ -42,16 +45,19 @@ function cloudSnapshot(raw: unknown): ProfileSnapshot | null {
   return sanitizeProfileSnapshot(raw);
 }
 
-function applyIfChanged(next: ProfileSnapshot, current: ProfileSnapshot): boolean {
-  // Sync calls await the cloud API. If the learner practised in the meantime,
-  // never apply a snapshot based on the older local state over their new work.
-  const latest = captureProfileSnapshot();
-  if (!profileSnapshotEqual(latest, current)) {
-    throw new LocalProgressChangedError();
-  }
-  const changed = !profileSnapshotEqual(next, latest);
-  if (changed) applyProfileSnapshot(next);
-  return changed;
+async function applyIfChanged(next: ProfileSnapshot, current: ProfileSnapshot): Promise<boolean> {
+  return withProfileRestoreLock(() => {
+    recoverInterruptedProfile(localStorage);
+    // Sync calls await the cloud API. If the learner practised in the meantime,
+    // never apply a snapshot based on the older local state over their new work.
+    const latest = captureProfileSnapshot();
+    if (!profileSnapshotEqual(latest, current)) {
+      throw new LocalProgressChangedError();
+    }
+    const changed = !profileSnapshotEqual(next, latest);
+    if (changed) applyProfileSnapshot(next);
+    return changed;
+  });
 }
 
 function markerFor(userId: string, revision: number, updatedAt: string | null, snapshot: ProfileSnapshot) {
@@ -86,7 +92,10 @@ export async function synchronizeProfile(
 ): Promise<ProfileSyncResult> {
   await useLearning.getState().waitForCurrentSave();
   try {
-    const local = captureProfileSnapshot();
+    const local = await withProfileRestoreLock(() => {
+      recoverInterruptedProfile(localStorage);
+      return captureProfileSnapshot();
+    });
     const marker = readProfileSyncMarker();
     const base = marker?.userId === userId ? marker.snapshot : undefined;
     const cloudRow = await getCloudProfile();
@@ -103,7 +112,7 @@ export async function synchronizeProfile(
           message: "The cloud copy cannot be read safely. Your local progress is preserved; replace the cloud copy with this device to recover.",
         };
       }
-      const applied = applyIfChanged(cloud, local);
+      const applied = await applyIfChanged(cloud, local);
       writeProfileSyncMarker(markerFor(userId, cloudRow.revision, cloudRow.updatedAt, cloud));
       return {
         status: "synced",
@@ -126,7 +135,7 @@ export async function synchronizeProfile(
         };
       }
       const saved = cloudSnapshot(result.payload) ?? local;
-      const applied = applyIfChanged(saved, local);
+      const applied = await applyIfChanged(saved, local);
       writeProfileSyncMarker(markerFor(userId, result.revision, result.updatedAt, saved));
       return {
         status: "synced",
@@ -181,7 +190,7 @@ export async function synchronizeProfile(
           };
         }
         const saved = cloudSnapshot(retry.payload) ?? merged;
-        const applied = applyIfChanged(saved, local);
+        const applied = await applyIfChanged(saved, local);
         writeProfileSyncMarker(markerFor(userId, retry.revision, retry.updatedAt, saved));
         return {
           status: "synced",
@@ -192,7 +201,7 @@ export async function synchronizeProfile(
         };
       }
       const saved = cloudSnapshot(result.payload) ?? local;
-      const applied = applyIfChanged(saved, local);
+      const applied = await applyIfChanged(saved, local);
       writeProfileSyncMarker(markerFor(userId, result.revision, result.updatedAt, saved));
       return {
         status: "synced",
@@ -209,7 +218,7 @@ export async function synchronizeProfile(
 
     if (!hasMatchingMarker) {
       if (!localHasData) {
-        const applied = applyIfChanged(cloud, local);
+        const applied = await applyIfChanged(cloud, local);
         writeProfileSyncMarker(markerFor(userId, cloudRow.revision, cloudRow.updatedAt, cloud));
         return {
           status: "synced",
@@ -232,7 +241,7 @@ export async function synchronizeProfile(
           };
         }
         const saved = cloudSnapshot(result.payload) ?? merged;
-        const applied = applyIfChanged(saved, local);
+        const applied = await applyIfChanged(saved, local);
         writeProfileSyncMarker(markerFor(userId, result.revision, result.updatedAt, saved));
         return {
           status: "synced",
@@ -266,7 +275,7 @@ export async function synchronizeProfile(
         };
       }
       const saved = cloudSnapshot(result.payload) ?? merged;
-      const applied = applyIfChanged(saved, local);
+      const applied = await applyIfChanged(saved, local);
       writeProfileSyncMarker(markerFor(userId, result.revision, result.updatedAt, saved));
       return {
         status: "synced",
@@ -322,7 +331,7 @@ export async function synchronizeProfile(
           };
         }
         const saved = cloudSnapshot(retry.payload) ?? merged;
-        const applied = applyIfChanged(saved, local);
+        const applied = await applyIfChanged(saved, local);
         writeProfileSyncMarker(markerFor(userId, retry.revision, retry.updatedAt, saved));
         return {
           status: "synced",
@@ -333,7 +342,7 @@ export async function synchronizeProfile(
         };
       }
       const saved = cloudSnapshot(result.payload) ?? local;
-      const applied = applyIfChanged(saved, local);
+      const applied = await applyIfChanged(saved, local);
       writeProfileSyncMarker(markerFor(userId, result.revision, result.updatedAt, saved));
       return {
         status: "synced",
@@ -346,7 +355,7 @@ export async function synchronizeProfile(
 
     if (marker && marker.userId === userId && cloudRow.revision > marker.revision) {
       if (profileSnapshotEqual(local, marker.snapshot)) {
-        const applied = applyIfChanged(cloud, local);
+        const applied = await applyIfChanged(cloud, local);
         writeProfileSyncMarker(markerFor(userId, cloudRow.revision, cloudRow.updatedAt, cloud));
         return {
           status: "synced",
@@ -383,7 +392,7 @@ export async function synchronizeProfile(
           };
         }
         const saved = cloudSnapshot(retry.payload) ?? retryMerge;
-        const applied = applyIfChanged(saved, local);
+        const applied = await applyIfChanged(saved, local);
         writeProfileSyncMarker(markerFor(userId, retry.revision, retry.updatedAt, saved));
         return {
           status: "synced",
@@ -394,7 +403,7 @@ export async function synchronizeProfile(
         };
       }
       const saved = cloudSnapshot(result.payload) ?? merged;
-      const applied = applyIfChanged(saved, local);
+      const applied = await applyIfChanged(saved, local);
       writeProfileSyncMarker(markerFor(userId, result.revision, result.updatedAt, saved));
       return {
         status: "synced",

@@ -9,6 +9,7 @@ import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { requestProfileSync } from "@/lib/spark/profile-events";
 import {
   applyProfileSnapshot,
+  withProfileRestoreLock,
   captureProfileSnapshot,
   parseProfileBackup,
   profileBackupText,
@@ -105,7 +106,7 @@ function AccountPage() {
       const snapshot = parseProfileBackup(await file.text());
       if (!snapshot) throw new Error("This file is not a valid SparkSuite progress backup.");
       if (!window.confirm("Restore this backup onto this computer? Current local progress will be kept in a recovery copy first.")) return;
-      applyProfileSnapshot(snapshot);
+      await withProfileRestoreLock(() => applyProfileSnapshot(snapshot));
       try {
         localStorage.removeItem(PROFILE_SYNC_MARKER_KEY);
       } catch {
