@@ -126,8 +126,20 @@ export const PROFILE_RESTORE_JOURNAL = "sparksuite.restore.pending.v1";
 
 /** A page opening during a live restore must wait for its commit or rollback. */
 export async function withProfileRestoreLock<T>(action: () => T): Promise<T> {
-  if (typeof navigator !== "undefined" && navigator.locks) {
-    return navigator.locks.request(PROFILE_RESTORE_JOURNAL, action);
+  let entered = false;
+  try {
+    const locks = globalThis.navigator?.locks;
+    if (locks?.request) {
+      return await locks.request(PROFILE_RESTORE_JOURNAL, () => {
+        entered = true;
+        return action();
+      });
+    }
+  } catch (error) {
+    // Like missing Web Locks, a denied request must not prevent local startup.
+    // Once the callback has begun, however, the failure belongs to recovery or
+    // the restore itself. Never retry those writes outside the lock.
+    if (entered) throw error;
   }
   return action();
 }

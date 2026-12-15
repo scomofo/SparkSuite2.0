@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { CURRICULUM } from "./curriculum.ts";
 import { defaultProgress } from "./storage.ts";
 import {
@@ -7,6 +7,7 @@ import {
   PROFILE_RECOVERY_KEY,
   PROFILE_RESTORE_JOURNAL,
   recoverInterruptedProfile,
+  withProfileRestoreLock,
   SUITE_STORAGE_KEY,
   LEARNING_STORAGE_KEY,
   emptyProfileSnapshot,
@@ -105,6 +106,65 @@ test("startup rolls back an interrupted restore before hydration, then a success
     if (originalDescriptor) Object.defineProperty(globalThis, "localStorage", originalDescriptor);
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
+});
+
+function mockNavigator(t: TestContext, value: unknown) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else Reflect.deleteProperty(globalThis, "navigator");
+  });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value });
+}
+
+test("profile recovery runs once when Web Locks are missing or denied", async (t) => {
+  const rejected = () => Promise.reject(new DOMException("Denied", "SecurityError"));
+  mockNavigator(t, {});
+  for (const locks of [undefined, { request: rejected }, { request: () => { throw new DOMException("Denied", "SecurityError"); } }]) {
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks } });
+    const values = new Map([
+      [PROFILE_RESTORE_JOURNAL, JSON.stringify([[LEARNING_STORAGE_KEY, "original"]])],
+      [LEARNING_STORAGE_KEY, "partial restore"],
+    ]);
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); },
+    } as Storage;
+    let calls = 0;
+    const result = await withProfileRestoreLock(() => {
+      calls++;
+      recoverInterruptedProfile(storage);
+      return values.get(LEARNING_STORAGE_KEY);
+    });
+    assert.equal(result, "original");
+    assert.equal(calls, 1);
+    assert.equal(values.has(PROFILE_RESTORE_JOURNAL), false);
+  }
+});
+
+test("profile recovery waits for a supported lock and never retries a failed action", async (t) => {
+  let grant!: () => void;
+  const held = new Promise<void>((resolve) => { grant = resolve; });
+  mockNavigator(t, {
+    locks: {
+      async request<T>(name: string, callback: () => T): Promise<T> {
+        assert.equal(name, PROFILE_RESTORE_JOURNAL);
+        await held;
+        return callback();
+      },
+    },
+  });
+  let calls = 0;
+  const failure = new DOMException("Recovery write failed", "QuotaExceededError");
+  const recovery = withProfileRestoreLock(() => {
+    calls++;
+    throw failure;
+  });
+  assert.equal(calls, 0, "Do not recover while another tab holds the lock");
+  grant();
+  await assert.rejects(recovery, (error) => error === failure);
+  assert.equal(calls, 1, "A callback failure must not run recovery again without the lock");
 });
 
 test("snapshot sanitization drops unknown instruments and invalid checkpoints", () => {

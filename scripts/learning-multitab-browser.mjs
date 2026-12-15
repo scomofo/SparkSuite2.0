@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { mkdirSync } from "node:fs";
+import { evidenceDirectory, evidencePath } from "./evidence-paths.mjs";
 
 const url = new URL("/learn", process.argv[2] ?? "http://127.0.0.1:8083").href;
 const key = "sparksuite.learning.v1";
+const label = process.argv[3] ?? "dev";
+const restoreJournal = "sparksuite.restore.pending.v1";
 function holdLearningLock(page) {
   return page.evaluate((key) => new Promise((acquired) => {
     void navigator.locks.request(key, () => new Promise((release) => {
@@ -187,18 +191,56 @@ try {
       window.addEventListener("storage", (event) => event.stopImmediatePropagation());
     }, mode);
     const [first, stale] = await Promise.all([fallback.newPage(), fallback.newPage()]);
-    for (const p of [first, stale]) {
-      await p.goto(url);
-      await start(p).waitFor();
+    const errors = [];
+    for (const p of [first, stale]) p.on("pageerror", (error) => errors.push(error.message));
+    console.log(`[learning-multitab] Web Locks ${mode}: startup, stale write and reload`);
+    try {
+      for (const p of [first, stale]) {
+        await p.goto(url);
+        await start(p).waitFor();
+        assert.equal(await instrument(p).isEnabled(), true);
+      }
+      await start(first).click();
+      await first.waitForFunction((key) => {
+        const data = JSON.parse(localStorage.getItem(key));
+        return data?.records["guitar-first-sound"]?.step === 0;
+      }, key);
+      await instrument(stale).selectOption("piano");
+      await start(stale).click();
+      await stale.waitForFunction((key) => {
+        const data = JSON.parse(localStorage.getItem(key));
+        return data?.records["guitar-first-sound"]?.step === 0 &&
+          data.records["piano-find-c"]?.step === 0;
+      }, key);
+
+      // Simulate an interrupted profile restore after both lessons were saved.
+      // Startup must recover the journal before reading either progress store,
+      // even when Web Locks cannot be acquired.
+      const saved = await stale.evaluate(({ key, restoreJournal }) => {
+        const saved = localStorage.getItem(key);
+        localStorage.setItem(restoreJournal, JSON.stringify([[key, saved]]));
+        localStorage.removeItem(key);
+        return saved;
+      }, { key, restoreJournal });
+      assert.ok(saved);
+      await stale.reload();
+      await stale.getByRole("button", { name: "Let me try it", exact: true }).waitFor();
+      assert.equal(await stale.evaluate((key) => localStorage.getItem(key), key), saved);
+      assert.equal(await stale.evaluate((key) => localStorage.getItem(key), restoreJournal), null);
+      await instrument(stale).selectOption("guitar");
+      await stale.getByRole("button", { name: "Let me try it", exact: true }).waitFor();
+      assert.deepEqual(errors, [], `Web Locks ${mode} must not emit page errors`);
+    } catch (error) {
+      mkdirSync(evidenceDirectory(), { recursive: true });
+      for (const [name, p] of [["first", first], ["stale", stale]]) {
+        await p.screenshot({ path: evidencePath(`learning-multitab-${label}-${mode}-${name}-failure.png`) }).catch(() => {});
+        console.error(`[learning-multitab] ${mode}/${name}:`, await p.locator("body").innerText({ timeout: 2000 }).catch(() => "No body"));
+      }
+      console.error(`[learning-multitab] ${mode} page errors:`, errors);
+      throw error;
+    } finally {
+      await fallback.close();
     }
-    await start(first).click();
-    await instrument(stale).selectOption("piano");
-    await start(stale).click();
-    await stale.waitForFunction((key) => {
-      const data = JSON.parse(localStorage.getItem(key));
-      return data?.records["guitar-first-sound"] && data.records["piano-find-c"];
-    }, key);
-    await fallback.close();
   }
   console.log("Cross-tab learning updates, contention, write recovery and removal passed.");
 } finally {
