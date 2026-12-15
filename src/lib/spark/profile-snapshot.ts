@@ -125,11 +125,38 @@ export function sanitizeProfileSnapshot(raw: unknown): ProfileSnapshot | null {
 export const PROFILE_RESTORE_JOURNAL = "sparksuite.restore.pending.v1";
 
 /** A page opening during a live restore must wait for its commit or rollback. */
-export async function withProfileRestoreLock<T>(action: () => T): Promise<T> {
-  if (typeof navigator !== "undefined" && navigator.locks) {
-    return navigator.locks.request(PROFILE_RESTORE_JOURNAL, action);
+export async function withProfileRestoreLock<T>(
+  action: () => T,
+  onDenied?: (error: DOMException) => T,
+): Promise<T> {
+  let entered = false;
+  try {
+    const locks = globalThis.navigator?.locks;
+    if (locks?.request) {
+      return await locks.request(PROFILE_RESTORE_JOURNAL, () => {
+        entered = true;
+        return action();
+      });
+    }
+  } catch (error) {
+    // Only startup opts in, and only before the protected action started.
+    if (!entered && onDenied && error instanceof DOMException && error.name === "SecurityError") {
+      return onDenied(error);
+    }
+    throw error;
   }
   return action();
+}
+
+/** Let local startup continue on denied locks only when no restore needs recovery. */
+export function recoverProfileOnStartup(storage: Storage): Promise<void> {
+  return withProfileRestoreLock(
+    () => recoverInterruptedProfile(storage),
+    (error) => {
+      // A denied tab must not roll back a live restore in another tab.
+      if (storage.getItem(PROFILE_RESTORE_JOURNAL) !== null) throw error;
+    },
+  );
 }
 
 /** Restore the previous live keys after a tab was closed in the middle of a write. */

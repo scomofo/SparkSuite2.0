@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { CURRICULUM } from "./curriculum.ts";
 import { defaultProgress } from "./storage.ts";
 import {
@@ -7,6 +7,8 @@ import {
   PROFILE_RECOVERY_KEY,
   PROFILE_RESTORE_JOURNAL,
   recoverInterruptedProfile,
+  recoverProfileOnStartup,
+  withProfileRestoreLock,
   SUITE_STORAGE_KEY,
   LEARNING_STORAGE_KEY,
   emptyProfileSnapshot,
@@ -105,6 +107,71 @@ test("startup rolls back an interrupted restore before hydration, then a success
     if (originalDescriptor) Object.defineProperty(globalThis, "localStorage", originalDescriptor);
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
+});
+
+function mockNavigator(t: TestContext, value: unknown) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else Reflect.deleteProperty(globalThis, "navigator");
+  });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value });
+}
+
+test("denied locks allow clean startup but preserve a pending restore and block cloud writes", async (t) => {
+  const denied = new DOMException("Denied", "SecurityError");
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
+  } as Storage;
+  mockNavigator(t, {});
+  for (const request of [() => Promise.reject(denied), () => { throw denied; }]) {
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request } } });
+    values.clear();
+    await recoverProfileOnStartup(storage);
+    let writes = 0;
+    await assert.rejects(withProfileRestoreLock(() => { writes++; }), (error) => error === denied);
+    assert.equal(writes, 0);
+
+    const journal = JSON.stringify([[LEARNING_STORAGE_KEY, "original"]]);
+    values.set(PROFILE_RESTORE_JOURNAL, journal);
+    values.set(LEARNING_STORAGE_KEY, "partial restore");
+    await assert.rejects(recoverProfileOnStartup(storage), (error) => error === denied);
+    assert.equal(values.get(PROFILE_RESTORE_JOURNAL), journal);
+    assert.equal(values.get(LEARNING_STORAGE_KEY), "partial restore");
+  }
+
+  // Browsers without Web Locks retain the pre-existing local recovery path.
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  await recoverProfileOnStartup(storage);
+  assert.equal(values.has(PROFILE_RESTORE_JOURNAL), false);
+  assert.equal(values.get(LEARNING_STORAGE_KEY), "original");
+});
+
+test("profile recovery waits for a supported lock and never retries a failed action", async (t) => {
+  let grant!: () => void;
+  const held = new Promise<void>((resolve) => { grant = resolve; });
+  mockNavigator(t, {
+    locks: {
+      async request<T>(name: string, callback: () => T): Promise<T> {
+        assert.equal(name, PROFILE_RESTORE_JOURNAL);
+        await held;
+        return callback();
+      },
+    },
+  });
+  let calls = 0;
+  const failure = new DOMException("Recovery write failed", "SecurityError");
+  const recovery = withProfileRestoreLock(() => {
+    calls++;
+    throw failure;
+  }, () => assert.fail("Do not fall back after recovery has started"));
+  assert.equal(calls, 0, "Do not recover while another tab holds the lock");
+  grant();
+  await assert.rejects(recovery, (error) => error === failure);
+  assert.equal(calls, 1, "A callback failure must not run recovery again without the lock");
 });
 
 test("snapshot sanitization drops unknown instruments and invalid checkpoints", () => {
