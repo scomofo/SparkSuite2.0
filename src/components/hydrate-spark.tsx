@@ -8,7 +8,7 @@ import {
   PROFILE_SYNC_REQUEST_EVENT,
   type ProfileSyncChoice,
 } from "@/lib/spark/profile-events";
-import { recoverInterruptedProfile, withProfileRestoreLock } from "@/lib/spark/profile-snapshot";
+import { recoverProfileOnStartup } from "@/lib/spark/profile-snapshot";
 import { synchronizeProfile } from "@/lib/spark/profile-sync-client";
 import { useLearning } from "@/store/learning";
 import { useProfileSync } from "@/store/profile-sync";
@@ -38,10 +38,7 @@ export function HydrateSpark() {
       // Repair a closed-tab restore before either store reads its live values.
       let storage: Storage | undefined;
       try { storage = window.localStorage; } catch { /* blocked site storage */ }
-      if (storage) {
-        const available = storage;
-        await withProfileRestoreLock(() => recoverInterruptedProfile(available));
-      }
+      if (storage) await recoverProfileOnStartup(storage);
       if (cancelled) return;
       hydrate();
       hydrateLearning();

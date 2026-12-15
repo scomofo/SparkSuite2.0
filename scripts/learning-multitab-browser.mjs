@@ -213,20 +213,21 @@ try {
           data.records["piano-find-c"]?.step === 0;
       }, key);
 
-      // Simulate an interrupted profile restore after both lessons were saved.
-      // Startup must recover the journal before reading either progress store,
-      // even when Web Locks cannot be acquired.
-      const saved = await stale.evaluate(({ key, restoreJournal }) => {
-        const saved = localStorage.getItem(key);
-        localStorage.setItem(restoreJournal, JSON.stringify([[key, saved]]));
-        localStorage.removeItem(key);
-        return saved;
-      }, { key, restoreJournal });
-      assert.ok(saved);
-      await stale.reload();
-      await stale.getByRole("button", { name: "Let me try it", exact: true }).waitFor();
-      assert.equal(await stale.evaluate((key) => localStorage.getItem(key), key), saved);
-      assert.equal(await stale.evaluate((key) => localStorage.getItem(key), restoreJournal), null);
+      if (mode === "missing") {
+        // Simulate an interrupted profile restore after both lessons were saved.
+        // A browser with no Web Locks retains the existing recovery path.
+        const saved = await stale.evaluate(({ key, restoreJournal }) => {
+          const saved = localStorage.getItem(key);
+          localStorage.setItem(restoreJournal, JSON.stringify([[key, saved]]));
+          localStorage.removeItem(key);
+          return saved;
+        }, { key, restoreJournal });
+        assert.ok(saved);
+        await stale.reload();
+        await stale.getByRole("button", { name: "Let me try it", exact: true }).waitFor();
+        assert.equal(await stale.evaluate((key) => localStorage.getItem(key), key), saved);
+        assert.equal(await stale.evaluate((key) => localStorage.getItem(key), restoreJournal), null);
+      }
       await instrument(stale).selectOption("guitar");
       await stale.getByRole("button", { name: "Let me try it", exact: true }).waitFor();
       assert.deepEqual(errors, [], `Web Locks ${mode} must not emit page errors`);

@@ -7,6 +7,7 @@ import {
   PROFILE_RECOVERY_KEY,
   PROFILE_RESTORE_JOURNAL,
   recoverInterruptedProfile,
+  recoverProfileOnStartup,
   withProfileRestoreLock,
   SUITE_STORAGE_KEY,
   LEARNING_STORAGE_KEY,
@@ -117,30 +118,36 @@ function mockNavigator(t: TestContext, value: unknown) {
   Object.defineProperty(globalThis, "navigator", { configurable: true, value });
 }
 
-test("profile recovery runs once when Web Locks are missing or denied", async (t) => {
-  const rejected = () => Promise.reject(new DOMException("Denied", "SecurityError"));
+test("denied locks allow clean startup but preserve a pending restore and block cloud writes", async (t) => {
+  const denied = new DOMException("Denied", "SecurityError");
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
+  } as Storage;
   mockNavigator(t, {});
-  for (const locks of [undefined, { request: rejected }, { request: () => { throw new DOMException("Denied", "SecurityError"); } }]) {
-    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks } });
-    const values = new Map([
-      [PROFILE_RESTORE_JOURNAL, JSON.stringify([[LEARNING_STORAGE_KEY, "original"]])],
-      [LEARNING_STORAGE_KEY, "partial restore"],
-    ]);
-    const storage = {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => { values.set(key, value); },
-      removeItem: (key: string) => { values.delete(key); },
-    } as Storage;
-    let calls = 0;
-    const result = await withProfileRestoreLock(() => {
-      calls++;
-      recoverInterruptedProfile(storage);
-      return values.get(LEARNING_STORAGE_KEY);
-    });
-    assert.equal(result, "original");
-    assert.equal(calls, 1);
-    assert.equal(values.has(PROFILE_RESTORE_JOURNAL), false);
+  for (const request of [() => Promise.reject(denied), () => { throw denied; }]) {
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request } } });
+    values.clear();
+    await recoverProfileOnStartup(storage);
+    let writes = 0;
+    await assert.rejects(withProfileRestoreLock(() => { writes++; }), (error) => error === denied);
+    assert.equal(writes, 0);
+
+    const journal = JSON.stringify([[LEARNING_STORAGE_KEY, "original"]]);
+    values.set(PROFILE_RESTORE_JOURNAL, journal);
+    values.set(LEARNING_STORAGE_KEY, "partial restore");
+    await assert.rejects(recoverProfileOnStartup(storage), (error) => error === denied);
+    assert.equal(values.get(PROFILE_RESTORE_JOURNAL), journal);
+    assert.equal(values.get(LEARNING_STORAGE_KEY), "partial restore");
   }
+
+  // Browsers without Web Locks retain the pre-existing local recovery path.
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  await recoverProfileOnStartup(storage);
+  assert.equal(values.has(PROFILE_RESTORE_JOURNAL), false);
+  assert.equal(values.get(LEARNING_STORAGE_KEY), "original");
 });
 
 test("profile recovery waits for a supported lock and never retries a failed action", async (t) => {
@@ -156,11 +163,11 @@ test("profile recovery waits for a supported lock and never retries a failed act
     },
   });
   let calls = 0;
-  const failure = new DOMException("Recovery write failed", "QuotaExceededError");
+  const failure = new DOMException("Recovery write failed", "SecurityError");
   const recovery = withProfileRestoreLock(() => {
     calls++;
     throw failure;
-  });
+  }, () => assert.fail("Do not fall back after recovery has started"));
   assert.equal(calls, 0, "Do not recover while another tab holds the lock");
   grant();
   await assert.rejects(recovery, (error) => error === failure);
