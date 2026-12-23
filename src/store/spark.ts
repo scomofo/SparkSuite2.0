@@ -54,7 +54,7 @@ type SparkStore = {
   hit: () => void;
   miss: () => void;
   finishItem: () => void;
-  skipCurrent: () => void;
+  skipCurrent: (reason?: "visual") => void;
   finishDay: () => SessionResult | null;
   abortSession: () => void;
   noteCheckin: (id: DayCheckin) => void;
@@ -153,10 +153,10 @@ export const useSpark = create<SparkStore>((set, get) => ({
     const next = completeItem(s);
     set({ session: next, checkpointSaved: saveCheckpoint(next, get().progress, get().instrument) });
   },
-  skipCurrent: () => {
+  skipCurrent: (reason) => {
     const s = get().session;
     if (!s) return;
-    const next = skipItem(s);
+    const next = skipItem(s, reason);
     set({ session: next, checkpointSaved: saveCheckpoint(next, get().progress, get().instrument) });
   },
   finishDay: () => {

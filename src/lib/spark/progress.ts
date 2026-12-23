@@ -1,6 +1,5 @@
-import { FOUNDATION_LESSONS } from "./guitar.ts";
 import { evaluateMarks, levelForXp } from "./game.ts";
-import { foundationsFor, type InstrumentId } from "./instruments.ts";
+import type { InstrumentId } from "./instruments.ts";
 import { applyStreak, saveProgress } from "./storage.ts";
 import type { ItemResult, ProgressState, SessionResult } from "./types.ts";
 import { localDayKey } from "../utils.ts";
@@ -22,19 +21,8 @@ function pruneDailyComplete(dailyComplete: Record<string, boolean>): Record<stri
   return pruned;
 }
 
-export function grantFoundations(
-  state: ProgressState,
-  instrument: InstrumentId = "guitar",
-): ProgressState {
-  const ids = instrument === "guitar" ? FOUNDATION_LESSONS : foundationsFor(instrument);
-  const mastery = { ...state.mastery };
-  for (const id of ids) {
-    mastery[id] = Math.max(mastery[id] ?? 0, 0.85);
-  }
-  return { ...state, mastery };
-}
-
 export function applyItemMastery(state: ProgressState, result: ItemResult): ProgressState {
+  if (!result.hits) return state;
   const prev = state.mastery[result.lessonId] ?? 0;
   const next = Math.min(1, prev * 0.55 + result.accuracy * 0.45 + (result.stars >= 2 ? 0.08 : 0));
   return {
@@ -48,10 +36,10 @@ export function finalizeSession(
   result: SessionResult,
   instrument: InstrumentId = "guitar",
 ): ProgressState {
-  // Skipping everything is not a day. Don't grant foundations, streak,
-  // history, or dailyComplete for empty results — prevents streak farming.
-  if (result.items.length === 0) return state;
-  let next = grantFoundations(applyStreak(state, result.date), instrument);
+  // Unscored attempts have their own reflection flow. A scored day requires
+  // at least one hit, and mastery can only change for the exercises played.
+  if (!result.items.some((item) => item.hits > 0)) return state;
+  let next = applyStreak(state, result.date);
   for (const item of result.items) next = applyItemMastery(next, item);
   const xp = next.xp + result.xp;
   const history = [

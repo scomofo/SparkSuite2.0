@@ -46,7 +46,8 @@ try {
   await page.goto(`${url}/learn`, { waitUntil: "networkidle" });
   await button("Start learning").click();
   await button("Let me try it").click();
-  await button("Continue this lesson").click();
+  await link("Open guided exercise").waitFor();
+  assert.equal(await button("Continue this lesson").count(), 0, "Practice comes before the pause");
   await link("Open guided exercise").press("Enter");
   await page.getByRole("heading", { name: "Open E → F → E", exact: true }).waitFor();
   await page.waitForFunction(() => document.activeElement?.tagName === "H2");

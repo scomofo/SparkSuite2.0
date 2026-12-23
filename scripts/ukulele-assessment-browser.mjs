@@ -123,9 +123,15 @@ try {
         );
         button.addEventListener(
           "click",
-          () => {
+          async () => {
             const { context, destination } = window.__ukuleleInput;
-            const first = context.currentTime + countInSec + delay;
+            // The player counts in against performance.now(). A synthetic input
+            // AudioContext can drift well over 100 ms over that count-in in CI.
+            // Map the intended attack to audio time only just before playing it.
+            const cueMs = performance.now() + countInSec * 1000;
+            const targetMs = cueMs + delay * 1000;
+            await new Promise((resolve) => setTimeout(resolve, targetMs - performance.now() - 120));
+            const first = context.currentTime + Math.max(0, targetMs - performance.now()) / 1000;
             played.forEach((midi, index) => {
               const start = first + index * 0.012;
               for (let harmonic = 1; harmonic <= 5; harmonic++) {
@@ -139,6 +145,12 @@ try {
                 oscillator.stop(start + 0.5);
               }
             });
+            // Observe the audio clock crossing the first oscillator's start,
+            // independent of the player's pitch, timing and feedback checks.
+            while (context.currentTime < first) {
+              await new Promise((resolve) => setTimeout(resolve, 4));
+            }
+            window.__ukuleleInput.attackDelayMs = performance.now() - cueMs;
           },
           { capture: true, once: true },
         );
@@ -146,6 +158,14 @@ try {
       { played: scenario.played, delay: scenario.delay, countInSec },
     );
     await page.getByRole("button", { name: "Count me in", exact: true }).click();
+    await page.waitForFunction(() => Number.isFinite(window.__ukuleleInput.attackDelayMs));
+    const attackDelayMs = await page.evaluate(() => window.__ukuleleInput.attackDelayMs);
+    if (scenario.id === "c-late") {
+      assert.ok(
+        Math.abs(attackDelayMs - scenario.delay * 1000) <= 35,
+        `Late C must start within 35 ms of +170 ms, observed +${attackDelayMs.toFixed(1)} ms`,
+      );
+    }
     await page.getByText(scenario.feedback, { exact: true }).waitFor();
     // Let the cue expire too: an incorrect chord must not incur a second miss.
     await page.waitForTimeout(550);
@@ -159,7 +179,7 @@ try {
       .waitFor();
     assert.deepEqual(errors, [], "Practice has no uncaught browser errors");
     await page.screenshot({ path: `${output}-${scenario.id}.png`, fullPage: true });
-    results.push({ id: scenario.id, score, feedback: scenario.feedback });
+    results.push({ id: scenario.id, attackDelayMs, score, feedback: scenario.feedback });
     await context.close();
     console.log(JSON.stringify({ label, ...results.at(-1) }));
   }

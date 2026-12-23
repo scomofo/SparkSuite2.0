@@ -30,7 +30,7 @@ export const MARKS: MarkDef[] = [
   { id: "opened", title: "Opened", body: "You picked it up." },
   { id: "groove", title: "Groove", body: "A loop, all the way through." },
   { id: "pocket", title: "Pocket", body: "Eight in a row. That's the pocket." },
-  { id: "week", title: "Week held", body: "Three days this week. The unit that matters." },
+  { id: "week", title: "Scored week", body: "Three scored days on this instrument in seven days." },
   { id: "clean", title: "Clean", body: "A three-star pass. Keep that feel." },
   { id: "heat", title: "Heat", body: "Seven days of showing up. It can still pause." },
 ];

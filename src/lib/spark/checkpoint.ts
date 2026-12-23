@@ -14,6 +14,7 @@ const schema = z.object({
   fingerprint: z.string(),
   progressFingerprint: z.string(),
   index: count,
+  visualAttempts: count.optional(),
   results: z
     .array(z.object({ itemId: z.string(), lessonId: z.string(), hits: count, misses: count }))
     .max(10),
@@ -30,6 +31,7 @@ export function checkpointText(session: LiveSession, progress: ProgressState) {
     fingerprint: JSON.stringify(session.plan),
     progressFingerprint: JSON.stringify(progress),
     index: session.index,
+    visualAttempts: session.visualAttempts,
     results: session.results,
     peakCombo: Math.min(
       session.peakCombo,
@@ -55,7 +57,11 @@ export function restoreCheckpoint(
       saved.fingerprint !== JSON.stringify(plan)
     )
       return null;
-    if (saved.index > plan.items.length || saved.results.length > saved.index) return null;
+    if (
+      saved.index > plan.items.length ||
+      saved.results.length + (saved.visualAttempts ?? 0) > saved.index
+    )
+      return null;
     const seen = new Set<string>();
     const completed = plan.items.slice(0, saved.index);
     let lastIndex = -1;
@@ -73,6 +79,7 @@ export function restoreCheckpoint(
     return {
       ...startSession(progress, plan),
       index: saved.index,
+      ...(saved.visualAttempts ? { visualAttempts: saved.visualAttempts } : {}),
       results,
       peakCombo: saved.peakCombo,
     };

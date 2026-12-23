@@ -14,6 +14,8 @@ export const NAME_TO_PC: Record<string, number> = {
   "D#": 3,
   Eb: 3,
   E: 4,
+  Fb: 4,
+  "E#": 5,
   F: 5,
   "F#": 6,
   Gb: 6,
@@ -24,6 +26,8 @@ export const NAME_TO_PC: Record<string, number> = {
   "A#": 10,
   Bb: 10,
   B: 11,
+  Cb: 11,
+  "B#": 0,
 };
 
 export type Mode = "major" | "minor";
@@ -212,7 +216,7 @@ export const MAJOR_DEGREES: DiatonicDegree[] = [
   { roman: "iii", roman7: "iii7", quality: "min", quality7: "m7", fn: "mediant", hint: "Shares two notes with I — a colour change, not a move." },
   { roman: "IV", roman7: "IVmaj7", quality: "maj", quality7: "maj7", fn: "subdominant", hint: "Lift away from home. Often the first place a song goes." },
   { roman: "V", roman7: "V7", quality: "maj", quality7: "7", fn: "dominant", hint: "Has the leading tone. Gravity toward I." },
-  { roman: "vi", roman7: "vi7", quality: "min", quality7: "m7", fn: "tonic", hint: "Relative minor. Same notes as I, darker center of gravity." },
+  { roman: "vi", roman7: "vi7", quality: "min", quality7: "m7", fn: "tonic", hint: "Relative minor. Its triad shares two notes with the I triad." },
   { roman: "vii°", roman7: "viiø7", quality: "dim", quality7: "m7b5", fn: "leading", hint: "Unstable. Almost always a doorway back to I." },
 ];
 
@@ -222,7 +226,7 @@ export const MINOR_DEGREES: DiatonicDegree[] = [
   { roman: "III", roman7: "IIImaj7", quality: "maj", quality7: "maj7", fn: "mediant", hint: "Relative major. The bright side of this key." },
   { roman: "iv", roman7: "iv7", quality: "min", quality7: "m7", fn: "subdominant", hint: "Minor subdominant. A deep step away from home." },
   { roman: "v", roman7: "v7", quality: "min", quality7: "m7", fn: "dominant", hint: "Natural minor dominant — weaker than V. Raise the third to make it pull." },
-  { roman: "VI", roman7: "VImaj7", quality: "maj", quality7: "maj7", fn: "subdominant", hint: "Borrowed sunshine. Shares two notes with i." },
+  { roman: "VI", roman7: "VImaj7", quality: "maj", quality7: "maj7", fn: "subdominant", hint: "The major chord on the sixth degree of natural minor. Its triad shares two notes with i." },
   { roman: "VII", roman7: "VII7", quality: "maj", quality7: "7", fn: "dominant", hint: "Mixolydian flavour from the flat seventh of the key." },
 ];
 
@@ -331,7 +335,7 @@ export function qualityById(id: string) {
 }
 
 export function parseRoot(raw: unknown): string {
-  if (typeof raw === "string" && raw in NAME_TO_PC) return raw;
+  if (typeof raw === "string" && Object.hasOwn(NAME_TO_PC, raw)) return raw;
   return "C";
 }
 
@@ -382,17 +386,48 @@ export function roleOfPc(rootPc: number, qualityId: string, pc: number) {
   return q.formula[idx] ?? null;
 }
 
-export function scalePcs(tonicPc: number, mode: Mode) {
+/** Preserve the tonic and octave as the scale crosses B → C. */
+export function scaleMidis(tonicPc: number, mode: Mode) {
   const ivs = mode === "minor" ? MINOR_SCALE : MAJOR_SCALE;
-  return ivs.map((iv) => (tonicPc + iv) % 12);
+  return ivs.map((iv) => 60 + tonicPc + iv);
+}
+
+export function scalePcs(tonicPc: number, mode: Mode) {
+  return scaleMidis(tonicPc, mode).map((midi) => midi % 12);
+}
+
+/** Choose the interval's letter before adding accidentals. C minor's third is Eb, never D#. */
+function spellDegree(root: string, degree: number, pc: number) {
+  const letters = "CDEFGAB";
+  const letter = letters[(letters.indexOf(root[0]) + degree - 1) % 7];
+  const offset = ((pc - pcOf(letter) + 18) % 12) - 6;
+  return letter + (offset < 0 ? "b" : "#").repeat(Math.abs(offset));
+}
+
+export function scaleNames(tonic: string, mode: Mode) {
+  return scalePcs(pcOf(tonic), mode).map((pc, i) => spellDegree(tonic, i + 1, pc));
+}
+
+export function chordNames(root: string, qualityId: string) {
+  const { formula } = qualityById(qualityId);
+  return chordPcs(pcOf(root), qualityId).map((pc, i) =>
+    spellDegree(root, Number(formula[i].replace(/^[b#]+/, "")), pc),
+  );
 }
 
 export function degreesFor(mode: Mode) {
   return mode === "minor" ? MINOR_DEGREES : MAJOR_DEGREES;
 }
 
-export function diatonicChords(tonicPc: number, mode: Mode, sevenths = false, flats = prefersFlats(tonicPc, mode)) {
+export function diatonicChords(
+  tonicPc: number,
+  mode: Mode,
+  sevenths = false,
+  flats = prefersFlats(tonicPc, mode),
+  tonic: string = noteName(tonicPc, flats),
+) {
   const scale = scalePcs(tonicPc, mode);
+  const names = scaleNames(tonic, mode);
   return degreesFor(mode).map((deg, i) => {
     const quality = sevenths ? deg.quality7 : deg.quality;
     const roman = sevenths ? deg.roman7 : deg.roman;
@@ -402,14 +437,21 @@ export function diatonicChords(tonicPc: number, mode: Mode, sevenths = false, fl
       roman,
       quality,
       rootPc,
-      label: chordLabel(rootPc, quality, flats),
+      root: names[i],
+      label: names[i] + qualityById(quality).suffix,
     };
   });
 }
 
 const ROMAN_RE = /^(b|#)?(VII|VI|IV|III|II|V|I|vii|vi|iv|iii|ii|v|i)(ø7|maj7|m7|dim7|dim|aug|7|°)?$/;
 
-export function parseNumeral(raw: string, keyPc: number, mode: Mode, flats = prefersFlats(keyPc, mode)) {
+export function parseNumeral(
+  raw: string,
+  keyPc: number,
+  mode: Mode,
+  flats = prefersFlats(keyPc, mode),
+  tonic: string = noteName(keyPc, flats),
+) {
   const m = raw.match(ROMAN_RE);
   if (!m) {
     return { rootPc: keyPc, qualityId: "maj", numeral: raw, label: raw };
@@ -438,11 +480,21 @@ export function parseNumeral(raw: string, keyPc: number, mode: Mode, flats = pre
     rootPc,
     qualityId,
     numeral: raw,
-    label: chordLabel(rootPc, qualityId, flats),
+    label: spellDegree(tonic, degree + 1, rootPc) + qualityById(qualityId).suffix,
   };
 }
 
-function transposeTemplate(t: ShapeTemplate, targetPc: number, flats = false): ChordShape | null {
+/** An open or muted string inside the span rules out a continuous barre. */
+export function diagramBarre(frets: (number | null)[], start: number) {
+  const matches = frets.flatMap((f, i) => (f === start ? [i] : []));
+  if (matches.length < 3) return null;
+  const from = matches[0];
+  const to = matches[matches.length - 1];
+  if (frets.slice(from, to + 1).some((f) => f === null || f < start)) return null;
+  return { fret: start, from, to };
+}
+
+function transposeTemplate(t: ShapeTemplate, targetPc: number, root: string): ChordShape | null {
   const offset = (targetPc - t.openRootPc + 12) % 12;
   const frets = t.frets.map((f) => (f == null ? null : f + offset));
   const played = frets.filter((f): f is number => f != null);
@@ -458,17 +510,27 @@ function transposeTemplate(t: ShapeTemplate, targetPc: number, flats = false): C
     if (fin === 0) return 1;
     return Math.min(4, fin + 1);
   });
+  // A moved shape may need an extra finger for the barre. Keep the fret
+  // positions but suppress numbers when one finger cannot cover its span.
+  const conflict = fingers.some((finger, i) => {
+    if (!finger) return false;
+    const end = fingers.lastIndexOf(finger);
+    const fret = frets[i]!;
+    return frets[end] !== fret || frets.slice(i, end).some((f) => f !== null && f < fret);
+  });
   const notes: string[] = [];
+  const pcs = chordPcs(targetPc, t.quality);
+  const names = chordNames(root, t.quality);
   const openPcs = [4, 9, 2, 7, 11, 4];
   frets.forEach((f, i) => {
     if (f == null) return;
-    notes.push(noteName((openPcs[i] + f) % 12, flats));
+    notes.push(names[pcs.indexOf((openPcs[i] + f) % 12)]);
   });
   return {
     id: `${t.caged}-${offset}-${t.quality}`,
-    name: `${chordLabel(targetPc, t.quality, flats)} · ${t.caged} shape`,
+    name: `${root}${qualityById(t.quality).suffix} · ${t.caged} shape`,
     frets,
-    fingers,
+    fingers: conflict ? fingers.map(() => null) : fingers,
     notes,
   };
 }
@@ -481,12 +543,17 @@ function templatesForQuality(qualityId: string): ShapeTemplate[] {
   return SHAPE_TEMPLATES.filter((t) => t.quality === "maj");
 }
 
-export function listVoicings(rootPc: number, qualityId: string, flats = false): ChordShape[] {
+export function listVoicings(
+  rootPc: number,
+  qualityId: string,
+  flats = false,
+  root: string = noteName(rootPc, flats),
+): ChordShape[] {
   const tpls = templatesForQuality(qualityId);
   const out: ChordShape[] = [];
   const seen = new Set<string>();
   for (const t of tpls) {
-    const shape = transposeTemplate(t, rootPc, flats);
+    const shape = transposeTemplate(t, rootPc, root);
     if (!shape) continue;
     const key = shape.frets.map((f) => (f == null ? "x" : f)).join("-");
     if (seen.has(key)) continue;
@@ -508,7 +575,7 @@ export function cagedShapes(rootPc: number, qualityId: string, flats = false) {
     .map((caged) => {
       const t = SHAPE_TEMPLATES.find((x) => x.caged === caged && x.quality === want);
       if (!t) return null;
-      const shape = transposeTemplate(t, rootPc, flats);
+      const shape = transposeTemplate(t, rootPc, noteName(rootPc, flats));
       if (!shape) return null;
       const offset = (rootPc - t.openRootPc + 12) % 12;
       return { caged, offset, shape };
@@ -535,15 +602,31 @@ export function fretNoteOn(openPc: number[], openFreq: number[], stringIndex: nu
   return { pc, name: noteName(pc, flats), freq: base * Math.pow(2, fret / 12) };
 }
 
-/** Closest chord-tone-per-string shape for uke/bass necks. */
-export function neckVoicing(openPc: number[], pcs: number[], maxFret = 5): (number | null)[] {
-  const set = new Set(pcs.map((p) => ((p % 12) + 12) % 12));
-  return openPc.map((open) => {
-    for (let f = 0; f <= maxFret; f++) {
-      if (set.has((open + f) % 12)) return f;
+/**
+ * Search four adjacent frets plus open strings as a unit. Choosing the closest
+ * pitch per string independently can drop the third, making A and Am identical.
+ * On four strings the five-note dominant ninth omits only the perfect fifth.
+ */
+export function neckVoicing(openPc: number[], pcs: number[], maxFret = 12): (number | null)[] {
+  const required = new Set(pcs);
+  if (required.size > openPc.length) required.delete((pcs[0] + 7) % 12);
+  const frets: number[] = [];
+  function search(string: number, first: number): boolean {
+    if (string === openPc.length) {
+      const played = new Set(frets.map((f, i) => (openPc[i] + f) % 12));
+      return [...required].every((pc) => played.has(pc));
     }
-    return null;
-  });
+    for (const fret of [0, first, first + 1, first + 2, first + 3]) {
+      if (fret > maxFret || !required.has((openPc[string] + fret) % 12)) continue;
+      frets[string] = fret;
+      if (search(string + 1, first)) return true;
+    }
+    return false;
+  }
+  for (let first = 1; first <= maxFret; first++) {
+    if (search(0, first)) return frets;
+  }
+  return openPc.map(() => null);
 }
 
 export function chordMidis(rootPc: number, qualityId: string, rootMidi = 60) {

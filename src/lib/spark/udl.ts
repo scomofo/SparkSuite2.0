@@ -43,7 +43,7 @@ export function patternInWords(pattern: string) {
     if (ch === "U") return "up";
     return "rest";
   });
-  if (words.length <= 1) return "down on each beat";
+  if (words.length === 1) return `${words[0]} on beat one of each bar`;
   return words.join(" · ");
 }
 

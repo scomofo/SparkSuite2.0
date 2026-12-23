@@ -19,8 +19,8 @@ import {
 import { instrumentById, midiToFreq, stringFreq, theoryNeckDef } from "@/lib/spark/instruments";
 import {
   cagedShapes,
-  chordLabel,
   chordMidis,
+  chordNames,
   chordPcs,
   diatonicChords,
   FN_LABEL,
@@ -28,7 +28,6 @@ import {
   INTERVAL_INFO,
   listVoicings,
   neckVoicing,
-  noteName,
   parseMode,
   parseNumeral,
   parseQuality,
@@ -39,6 +38,8 @@ import {
   PROGRESSIONS,
   QUALITIES,
   qualityById,
+  scaleMidis,
+  scaleNames,
   scalePcs,
   flatsForKey,
   voicingFreqs,
@@ -117,12 +118,14 @@ function NeckFor({
   qualityId,
   voicing,
   scalePcs: scale,
+  spellings,
   preferFlats,
 }: {
   rootPc: number;
   qualityId: string;
   voicing?: (number | null)[];
   scalePcs?: number[];
+  spellings?: Map<number, string>;
   preferFlats: boolean;
 }) {
   const instrument = useSpark((s) => s.instrument);
@@ -132,7 +135,7 @@ function NeckFor({
     return (
       <PianoKeyboard
         activeMidi={null}
-        chordPcs={chordPcs(rootPc, qualityId)}
+        chordPcs={scale ?? chordPcs(rootPc, qualityId)}
         onPlay={(midi) => pianoTone(midiToFreq(midi))}
       />
     );
@@ -145,6 +148,7 @@ function NeckFor({
       qualityId={qualityId}
       voicing={voicing ?? four}
       scalePcs={scale}
+      spellings={spellings}
       preferFlats={preferFlats}
       labels={inst.stringNames}
       openPc={inst.openPc}
@@ -247,9 +251,12 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
   const flats = flatsForKey(search.root, "major");
   const quality = qualityById(search.q);
   const pcs = chordPcs(rootPc, search.q);
+  const names = chordNames(search.root, search.q);
+  const spellings = new Map(pcs.map((pc, i) => [pc, names[i]]));
+  const chord = search.root + quality.suffix;
   const voicings = useMemo(
-    () => (inst.id === "guitar" ? listVoicings(rootPc, search.q, flats) : []),
-    [flats, inst.id, rootPc, search.q],
+    () => (inst.id === "guitar" ? listVoicings(rootPc, search.q, flats, search.root) : []),
+    [flats, inst.id, rootPc, search.q, search.root],
   );
   const [voicingIdx, setVoicingIdx] = useState(0);
   const [focusIv, setFocusIv] = useState<string | null>(null);
@@ -261,16 +268,18 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
 
   const voicing = voicings[Math.min(voicingIdx, Math.max(0, voicings.length - 1))];
   const info = focusIv ? INTERVAL_INFO[focusIv] : null;
-  const fourShape =
-    inst.theoryNeck === "four"
-      ? {
-          id: "neck",
-          name: chordLabel(rootPc, search.q, flats),
-          frets: neckVoicing(inst.openPc, pcs),
-          fingers: neckVoicing(inst.openPc, pcs).map((f) => (f && f > 0 ? 1 : 0)),
-          notes: [],
-        }
-      : null;
+  const fourFrets = inst.theoryNeck === "four" ? neckVoicing(inst.openPc, pcs) : null;
+  const fourShape = fourFrets
+    ? {
+        id: "neck",
+        name: chord,
+        frets: fourFrets,
+        fingers: fourFrets.map(() => null),
+        notes: fourFrets.flatMap((f, i) =>
+          f === null ? [] : [spellings.get((inst.openPc[i] + f) % 12)!],
+        ),
+      }
+    : null;
 
   const hearChord = () => {
     if (inst.id === "guitar" && voicing) {
@@ -281,18 +290,15 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
     hearQuality(rootPc, search.q);
   };
   const hearArp = () => {
-    unlockAudio();
-    if (inst.theoryNeck === "piano" || inst.surface === "keys" || inst.surface === "voice") {
-      const ac = unlockAudio();
-      if (!ac) return;
+    const ac = unlockAudio();
+    if (!ac) return;
+    if (inst.theoryNeck === "piano" || inst.theoryNeck === "none") {
       chordMidis(rootPc, search.q).forEach((m, i) =>
         pianoTone(midiToFreq(m), ac.currentTime + i * 0.16, 0.28),
       );
       return;
     }
     if (fourShape) {
-      const ac = unlockAudio();
-      if (!ac) return;
       fourShape.frets.forEach((f, i) => {
         if (f == null) return;
         pluck(stringFreq(inst, i, f), ac.currentTime + i * 0.16, 0.42);
@@ -300,8 +306,6 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
       return;
     }
     if (!voicing) return;
-    const ac = unlockAudio();
-    if (!ac) return;
     voicingFreqs(voicing).forEach((f, i) => pluck(f, ac.currentTime + i * 0.16, 0.42));
   };
 
@@ -310,8 +314,8 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
       <p className="text-[11px] uppercase tracking-[0.18em] text-dim">Root</p>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {PICKER_ROOTS.map((n) => (
-          <Chip key={n} active={search.root === n} onClick={() => patch({ root: n })}>
-            {n}
+          <Chip key={n} active={rootPc === pcOf(n)} onClick={() => patch({ root: n })}>
+            {rootPc === pcOf(n) ? search.root : n}
           </Chip>
         ))}
       </div>
@@ -329,9 +333,7 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
 
       <section className="mt-6 rounded-xl border border-border bg-surface p-5">
         <p className="text-[11px] uppercase tracking-[0.18em] text-dim">{quality.name}</p>
-        <h2 className="mt-1 font-display text-5xl font-semibold tracking-tight">
-          {chordLabel(rootPc, search.q, flats)}
-        </h2>
+        <h2 className="mt-1 font-display text-5xl font-semibold tracking-tight">{chord}</h2>
         <div className="mt-4 flex flex-wrap gap-2">
           {quality.formula.map((iv, i) => (
             <button
@@ -343,9 +345,7 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
                 focusIv === iv ? "bg-accent text-accent-fg" : "bg-raised text-fg",
               )}
             >
-              <span className="block text-[10px] uppercase tracking-wider opacity-70">
-                {noteName(pcs[i] ?? rootPc, flats)}
-              </span>
+              <span className="block text-xs tracking-wider opacity-70">{names[i]}</span>
               {iv}
             </button>
           ))}
@@ -362,7 +362,7 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
         <div className="mt-5 flex gap-2">
           <Button onClick={hearChord} className="flex-1">
             <Play className="size-4" />
-            {inst.surface === "keys" || inst.surface === "voice" ? "Play" : "Strum"}
+            {inst.theoryNeck === "piano" || inst.theoryNeck === "none" ? "Play" : "Strum"}
           </Button>
           <Button variant="secondary" onClick={hearArp} className="flex-1">
             Arpeggio
@@ -372,7 +372,12 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
 
       <section className="mt-5">
         <p className="mb-2 text-[11px] uppercase tracking-[0.18em] text-dim">From the root</p>
-        <ChromaticStrip rootPc={rootPc} qualityId={search.q} preferFlats={flats} />
+        <ChromaticStrip
+          rootPc={rootPc}
+          qualityId={search.q}
+          preferFlats={flats}
+          spellings={spellings}
+        />
       </section>
 
       {inst.theoryNeck !== "none" ? (
@@ -387,6 +392,7 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
             rootPc={rootPc}
             qualityId={search.q}
             voicing={voicing?.frets}
+            spellings={spellings}
             preferFlats={flats}
           />
         </section>
@@ -416,6 +422,11 @@ function BuildTab({ search, patch }: { search: Search; patch: (n: Partial<Search
       {fourShape ? (
         <section className="mt-6">
           <p className="text-[11px] uppercase tracking-[0.18em] text-dim">On this neck</p>
+          {pcs.length > inst.openPc.length ? (
+            <p className="mt-2 text-sm text-muted">
+              This four-string shape leaves out the fifth so you can hear the ninth.
+            </p>
+          ) : null}
           <div className="mt-3">
             <ChordDiagram
               shape={fourShape}
@@ -436,26 +447,31 @@ function KeyTab({ search, patch }: { search: Search; patch: (n: Partial<Search>)
   const flats = flatsForKey(search.key, search.mode);
   const [sevenths, setSevenths] = useState(false);
   const [sel, setSel] = useState(0);
-  const chords = diatonicChords(keyPc, search.mode, sevenths, flats);
+  const chords = diatonicChords(keyPc, search.mode, sevenths, flats, search.key);
   const scale = scalePcs(keyPc, search.mode);
+  const names = scaleNames(search.key, search.mode);
+  const scaleRun = useRef<AudioRun | null>(null);
   const chosen = chords[sel] ?? chords[0];
 
   useEffect(() => {
     setSel(0);
-  }, [search.key, search.mode, sevenths]);
+    return () => scaleRun.current?.stop();
+  }, [search.key, search.mode, sevenths, instrument]);
 
   const playScale = () => {
-    unlockAudio();
     const ac = unlockAudio();
     if (!ac) return;
-    scale.forEach((pc, i) => {
-      const midi = 60 + ((pc - (keyPc % 12) + 12) % 12);
-      const freq = midiToFreq(midi);
-      if (inst.theoryNeck === "piano" || inst.surface === "keys" || inst.surface === "voice") {
-        pianoTone(freq, ac.currentTime + i * 0.22, 0.35);
-      } else {
-        pluck(freq, ac.currentTime + i * 0.22, 0.45);
-      }
+    scaleRun.current?.stop();
+    const start = ac.currentTime + 0.03;
+    scaleRun.current = scheduleRun(() => {
+      scaleMidis(keyPc, search.mode).forEach((midi, i) => {
+        const freq = midiToFreq(midi);
+        if (inst.theoryNeck === "piano" || inst.theoryNeck === "none") {
+          pianoTone(freq, start + i * 0.22, 0.35, 0.22);
+        } else {
+          pluck(freq, start + i * 0.22, 0.45);
+        }
+      });
     });
   };
 
@@ -490,9 +506,7 @@ function KeyTab({ search, patch }: { search: Search; patch: (n: Partial<Search>)
       </div>
 
       <div className="mt-4 flex flex-col items-center gap-2">
-        <p className="text-center text-sm text-muted">
-          Scale · {scale.map((pc) => noteName(pc, flats)).join("  ")}
-        </p>
+        <p className="text-center text-sm text-muted">Scale · {names.join("  ")}</p>
         <Button size="sm" variant="secondary" onClick={playScale}>
           <Play className="size-3.5" />
           Play scale
@@ -508,6 +522,7 @@ function KeyTab({ search, patch }: { search: Search; patch: (n: Partial<Search>)
             <button
               type="button"
               onClick={() => {
+                scaleRun.current?.stop();
                 setSel(i);
                 hearQuality(c.rootPc, c.quality);
               }}
@@ -542,7 +557,7 @@ function KeyTab({ search, patch }: { search: Search; patch: (n: Partial<Search>)
             onClick={() =>
               patch({
                 tab: "build",
-                root: pickerFromPc(chosen.rootPc),
+                root: chosen.root,
                 q: chosen.quality,
               })
             }
@@ -561,6 +576,7 @@ function KeyTab({ search, patch }: { search: Search; patch: (n: Partial<Search>)
             rootPc={chosen.rootPc}
             qualityId={chosen.quality}
             scalePcs={scale}
+            spellings={new Map(scale.map((pc, i) => [pc, names[i]]))}
             preferFlats={flats}
           />
         </section>
@@ -578,7 +594,9 @@ function ChangesTab({ search, patch }: { search: Search; patch: (n: Partial<Sear
   const runRef = useRef<AudioRun | null>(null);
   const endTimer = useRef(0);
   const prog = list.find((p) => p.id === active) ?? list[0];
-  const parsed = prog ? prog.numerals.map((n) => parseNumeral(n, keyPc, search.mode, flats)) : [];
+  const parsed = prog
+    ? prog.numerals.map((n) => parseNumeral(n, keyPc, search.mode, flats, search.key))
+    : [];
 
   const stopLoop = () => {
     runRef.current?.stop();
@@ -711,8 +729,8 @@ function CagedTab({ search, patch }: { search: Search; patch: (n: Partial<Search
       <p className="mt-5 text-[11px] uppercase tracking-[0.18em] text-dim">Root</p>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {PICKER_ROOTS.map((n) => (
-          <Chip key={n} active={search.root === n} onClick={() => patch({ root: n })}>
-            {n}
+          <Chip key={n} active={rootPc === pcOf(n)} onClick={() => patch({ root: n })}>
+            {rootPc === pcOf(n) ? search.root : n}
           </Chip>
         ))}
       </div>
@@ -747,7 +765,7 @@ function CagedTab({ search, patch }: { search: Search; patch: (n: Partial<Search
             {chosen.caged} shape · {chosen.offset ? `barre ${chosen.offset}` : "open"}
           </p>
           <h3 className="mt-1 font-display text-2xl font-semibold">
-            {chordLabel(rootPc, q, flats)}
+            {search.root + qualityById(q).suffix}
           </h3>
           <p className="mt-3 text-pretty text-sm leading-relaxed text-muted">
             {cagedCopy(chosen.caged, chosen.offset)}
@@ -772,7 +790,7 @@ function cagedCopy(caged: string, offset: number) {
     E: "Roots sit on strings 6, 4, and 1.",
     A: "Roots sit on strings 5 and 3.",
     G: "Roots sit on strings 6, 3, and 1.",
-    C: "Root on string 5 — the third is often the lowest note in this form.",
+    C: "Roots sit on strings 5 and 2.",
     D: "Roots sit on strings 4 and 2.",
   };
   return `The ${caged} form ${place}. ${roots[caged] ?? ""} Slide it and the next CAGED neighbour shares those roots a string-set away.`;

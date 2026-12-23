@@ -23,12 +23,12 @@ export function PatternWords({ pattern, className }: { pattern: string; classNam
   return <p className={cn("text-center text-sm text-muted", className)}>{patternInWords(pattern)}</p>;
 }
 
-export function RhythmRead({ pattern }: { pattern: string }) {
-  const cells = rhythmRead(pattern);
+export function RhythmRead({ pattern, meter }: { pattern: string; meter?: number }) {
+  const cells = rhythmRead(pattern, meter);
   return (
     <div className="w-full" aria-label="Rhythm notation">
       <p className="mb-1 text-center text-[11px] uppercase tracking-[0.18em] text-dim">Read</p>
-      <ol className="grid grid-cols-4 gap-1 sm:grid-cols-8">
+      <ol className={cn("grid gap-1", cells.length === 3 ? "grid-cols-3" : cells.length > 4 ? "grid-cols-4 sm:grid-cols-8" : "grid-cols-4")}>
         {cells.slice(0, 8).map((c, i) => (
           <li
             key={`${c}-${i}`}

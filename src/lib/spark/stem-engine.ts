@@ -8,6 +8,7 @@
  * sample 0 of every stem is song time 0 and stems cannot drift.
  */
 import { unlockAudio } from "./audio.ts";
+import { BAND_PARTS, BAND_RATE, renderBand } from "./stem-band.ts";
 import {
   effectiveStemGain,
   planSongTimeline,
@@ -54,6 +55,7 @@ export class StemEngine {
   private offsetSec = 0;
   private playing = false;
   private loop: { a: number; b: number } | null = null;
+  private nativeLoop = false;
   private ticker: number | null = null;
   private mix: StemMix | null = null;
 
@@ -78,6 +80,28 @@ export class StemEngine {
     node.connect(this.masterNode!);
     if (this.mix) node.gain.value = effectiveStemGain(this.mix, stem);
     return node;
+  }
+
+  /** Prepare the built-in song without opening an audio context or starting playback. */
+  loadBand(bpm: number, mix: StemMix) {
+    const samples = renderBand(bpm);
+    const parts = BAND_PARTS.map((stem) => {
+      const buffer = new AudioBuffer({
+        length: samples[stem].length,
+        sampleRate: BAND_RATE,
+        numberOfChannels: 1,
+      });
+      buffer.copyToChannel(samples[stem], 0);
+      return { stem, buffer };
+    });
+    this.clear();
+    this.applyMix(mix);
+    for (const { stem, buffer } of parts) {
+      this.buffers.set(stem, buffer);
+      if (this.ctx) this.gainNodes.set(stem, this.makeGainNode(stem));
+    }
+    this.rebuildTimeline();
+    this.setLoop({ a: 0, b: this.durationSec });
   }
 
   /** Decode and load one stem file, exactly as decoded — never trimmed. */
@@ -118,6 +142,7 @@ export class StemEngine {
 
   clear() {
     this.stopSources();
+    this.loop = null;
     this.playing = false;
     this.offsetSec = 0;
     for (const node of this.gainNodes.values()) node.disconnect();
@@ -147,7 +172,12 @@ export class StemEngine {
   position(): number {
     if (!this.playing || !this.ctx) return this.offsetSec;
     const elapsed = this.ctx.currentTime - this.startedAtCtx;
-    return Math.min(this.offsetSec + Math.max(0, elapsed), this.durationSec);
+    const pos = this.offsetSec + Math.max(0, elapsed);
+    if (this.nativeLoop && this.loop && pos >= this.loop.b) {
+      const { a, b } = this.loop;
+      return a + ((pos - a) % (b - a));
+    }
+    return Math.min(pos, this.durationSec);
   }
 
   play() {
@@ -178,7 +208,9 @@ export class StemEngine {
   }
 
   setLoop(loop: { a: number; b: number } | null) {
-    this.loop = loop && loop.b > loop.a ? loop : null;
+    const pos = this.position();
+    this.loop = loop && loop.a >= 0 && loop.b > loop.a && loop.b <= this.durationSec ? loop : null;
+    if (this.playing) this.startAt(pos);
   }
 
   get loopRange(): { a: number; b: number } | null {
@@ -206,6 +238,7 @@ export class StemEngine {
       this.masterNode.disconnect();
       this.masterNode = null;
     }
+    this.ctx = null;
   }
 
   /* ------------------------------ internals ------------------------------ */
@@ -232,11 +265,21 @@ export class StemEngine {
     const ctx = this.ensureCtx();
     if (!ctx || !this.buffers.size) return;
     this.stopSources();
+    const loop = this.loop;
+    // Equal-length stems can wrap on the audio clock, with no timer gap on
+    // the downbeat. A shorter import must still end where its file ends.
+    this.nativeLoop = !!loop && [...this.buffers.values()].every((buf) => buf.duration >= loop.b);
+    if (loop && offset >= loop.b) offset = loop.a;
     const when = ctx.currentTime + 0.05;
     for (const [stem, buffer] of this.buffers) {
       if (offset >= buffer.duration) continue;
       const src = ctx.createBufferSource();
       src.buffer = buffer;
+      if (this.nativeLoop && loop) {
+        src.loopStart = loop.a;
+        src.loopEnd = loop.b;
+        src.loop = true;
+      }
       src.connect(this.gainNodes.get(stem)!);
       src.start(when, offset);
       this.sources.push(src);
@@ -248,6 +291,7 @@ export class StemEngine {
   }
 
   private stopSources() {
+    this.nativeLoop = false;
     for (const src of this.sources) {
       try {
         src.stop();

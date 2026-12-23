@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Check, CheckCircle2, Coffee, Play, RotateCcw, Square } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import { GuitarChange } from "@/components/guitar-change";
 import { ChordDiagram } from "@/components/chord-diagram";
 import { PracticeSounds } from "@/components/lesson-practice";
 import { usePracticePlayback } from "@/components/lesson-practice-player";
@@ -20,6 +21,8 @@ import {
   type PracticeGuide,
 } from "@/lib/spark/lesson-practice";
 import {
+  GUIDE_NAMES,
+  guitarPart,
   milestoneSequence,
   musicalMilestone,
   type MilestoneAction,
@@ -55,14 +58,14 @@ function MilestonePage() {
         <Link to="/learn" className="inline-flex min-h-11 items-center gap-2 text-sm text-muted">
           <ArrowLeft className="size-4" aria-hidden="true" /> Back to learning
         </Link>
-        <header className="mt-5 flex flex-wrap items-start justify-between gap-4">
+        <header className="mt-3 flex items-start justify-between gap-3">
           <div>
             <p className="studio-label">First musical milestone</p>
-            <h1 className="mt-2 font-display text-3xl font-semibold tracking-tight">
+            <h1 className="mt-2 font-display text-xl font-semibold tracking-tight sm:text-3xl">
               A little piece of your own.
             </h1>
           </div>
-          <label className="flex flex-col gap-2 text-xs text-muted">
+          <label className="flex shrink-0 flex-col gap-2 text-xs text-muted">
             Instrument
             <select
               aria-label="Milestone instrument"
@@ -131,12 +134,32 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
     playback.stop();
     setPaused(true);
   }
+  const guitar = instrument === "guitar";
+  const scopes = [
+    ["first", "First bar"],
+    ...(guitar ? [["change", "Em → G · bars 1–2"] as const] : []),
+    ["whole", "Whole piece"],
+  ] as const;
+  const simplify =
+    guitar && record && (record.scope !== "change" || record.variation || record.bpm > 40) ? (
+      <Button
+        variant="secondary"
+        className="mt-3 min-h-11 h-auto w-full whitespace-normal py-2"
+        onClick={() => change({ type: "simplify" })}
+      >
+        Practise just Em → G at {Math.max(40, record.bpm - 10)} BPM
+      </Button>
+    ) : null;
   const smallStart = data.profiles[instrument]?.minutes === 2;
   const selectClass =
     "min-h-11 w-full min-w-0 rounded-md border border-border bg-raised px-2 text-fg";
   return (
     <>
-      {saving ? <p role="status" className="mt-5 text-sm text-muted">Saving your piece…</p> : null}
+      {saving ? (
+        <p role="status" className="mt-5 text-sm text-muted">
+          Saving your piece…
+        </p>
+      ) : null}
       {!storageOk ? (
         <p role="status" className="mt-5 rounded-md border border-warn p-4 text-sm text-muted">
           This browser could not save your piece. Keep this tab open; your changes may be lost when
@@ -145,7 +168,7 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
       ) : null}
       <section
         aria-label="Milestone studio"
-        className="mt-6 rounded-xl border border-border bg-surface p-5 sm:p-7"
+        className="mt-4 rounded-xl border border-border bg-surface p-4 sm:p-7"
       >
         <p className="studio-label text-ember">
           {instrumentById(instrument).name} /{" "}
@@ -164,7 +187,9 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
                 ? "A piece to come back to."
                 : piece.title}
         </h2>
-        <p className="mt-3 leading-relaxed text-muted">{piece.goal}</p>
+        {(!guitar || record?.phase !== "play" || showPause) && (
+          <p className="mt-3 leading-relaxed text-muted">{piece.goal}</p>
+        )}
         {!record ? (
           <>
             <p className="mt-4 text-sm leading-relaxed">{piece.setup}</p>
@@ -176,6 +201,7 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
             <Button className="mt-6 w-full" size="lg" onClick={() => beginMilestone(instrument)}>
               {smallStart ? "Start with the first bar" : "Start this piece"}
             </Button>
+            {guitar && <GuitarChange />}
             <details className="mt-5 rounded-lg border border-border p-4">
               <summary className="min-h-11 cursor-pointer text-sm">Useful preparation</summary>
               <p className="mb-2 text-sm text-muted">
@@ -224,6 +250,8 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
             >
               <RotateCcw className="size-4 shrink-0" aria-hidden="true" /> Replay my saved version
             </Button>
+            {record.saved.reflection === "exploring" && simplify}
+            {guitar && <GuitarChange record={record} />}
             <Button asChild variant="ghost" className="mt-3 w-full">
               <Link to="/">Done for now</Link>
             </Button>
@@ -263,6 +291,8 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
                 ))}
               </div>
             </fieldset>
+            {record.reflection === "exploring" && simplify}
+            {guitar && <GuitarChange record={record} />}
             <label className="mt-5 flex flex-col gap-2 text-sm">
               One thing for next time{" "}
               <span className="text-xs text-muted">
@@ -299,13 +329,170 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
           </>
         ) : (
           <>
-            <p className="mt-4 text-sm leading-relaxed text-muted">{piece.setup}</p>
-            {record.firstBarTried ? (
+            {guitar && (
+              <p className="mt-3 text-sm font-medium text-ember">
+                {guitarPart(record.scope)} · {record.bpm} BPM · {GUIDE_NAMES[record.guide]}
+              </p>
+            )}
+            <p className="mt-2 text-sm leading-relaxed text-muted">
+              {guitar && record.variation
+                ? record.scope === "whole"
+                  ? "Strum on 1 and 3 for three bars. In the last bar, strum once and let Em ring."
+                  : record.scope === "first"
+                    ? "Strum Em on 1 and 3, then count to 4."
+                    : "Strum on 1 and 3. Prepare G on 4 and land on the next 1."
+                : guitar && record.scope === "first"
+                  ? "Play Em on 1 and count to 4. Keep the shape for the full bar."
+                  : guitar && record.scope === "change"
+                    ? "Play Em on 1. Prepare the G shape on 3 and 4. Land on G on the next 1."
+                    : piece.setup}
+            </p>
+            {record.firstBarTried && !guitar ? (
               <p className="mt-3 text-sm text-ember">
                 First bar tried. Build on it whenever you are ready.
               </p>
             ) : null}
-            <div className="mt-5 grid grid-cols-2 gap-3">
+            <p className="mt-3 text-xs leading-relaxed text-muted">
+              Four counts to get ready, then{" "}
+              {record.scope === "first"
+                ? "one bar"
+                : record.scope === "change"
+                  ? "two bars"
+                  : "one pass"}{" "}
+              · about {Math.ceil(((sequence.beats + 4) * 60) / record.bpm)} seconds. Playback stops
+              at the end.
+            </p>
+            <div className="mt-4 border-t border-border pt-3">
+              <h3 className="font-medium">
+                {playback.phase === "count"
+                  ? `Count in · ${playback.count} of 4`
+                  : `Bar ${bar + 1}${sequence.beats % 4 && bar === bars - 1 ? " · landing" : ` of ${bars}`}`}
+              </h3>
+              <ol
+                aria-label="Piece pattern"
+                className={cn(
+                  "mt-3 grid gap-2 sm:grid-cols-4",
+                  guitar ? "grid-cols-4" : "grid-cols-2",
+                )}
+              >
+                {practiceBar(sequence, bar).map(({ beat, cues }) => (
+                  <li
+                    key={beat}
+                    className={cn(
+                      "min-w-0 rounded-lg border py-2",
+                      guitar ? "px-1 text-center" : "px-2",
+                      playback.cursor !== null && Math.floor(playback.cursor) === beat
+                        ? "border-ember bg-raised"
+                        : "border-border",
+                    )}
+                  >
+                    <p className="font-display text-lg font-semibold text-ember">
+                      {(beat % 4) + 1}
+                    </p>
+                    {cues.map((cue, index) => (
+                      <div
+                        key={index}
+                        title={cue.detail}
+                        className={cn(
+                          "mt-2 break-words text-xs leading-relaxed",
+                          playback.cursor === cue.beat ? "font-semibold text-fg" : "text-muted",
+                        )}
+                      >
+                        {cue.beat % 1 ? <span className="block text-dim">and</span> : null}
+                        {guitar && cue.label === "Prepare" ? "Move" : cue.label}
+                        <span className="sr-only">: {cue.detail}</span>
+                      </div>
+                    ))}
+                  </li>
+                ))}
+              </ol>
+              <Button
+                className="mt-5 w-full"
+                size="lg"
+                onClick={() => {
+                  if (playback.running) playback.stop();
+                  else {
+                    setChosenBar(0);
+                    void playback.play(record.bpm, record.guide);
+                  }
+                }}
+              >
+                {playback.running ? (
+                  <Square className="size-4" aria-hidden="true" />
+                ) : (
+                  <Play className="size-4" aria-hidden="true" />
+                )}
+                {playback.running ? "Stop guide" : "Play one pass"}
+              </Button>
+              <p role="status" className="mt-3 text-sm leading-relaxed text-muted">
+                {playback.phase === "done"
+                  ? "One pass finished. Try it again or check in below."
+                  : playback.running
+                    ? "The guide is playing. Stop whenever you need."
+                    : "Start when ready, or follow the written pattern."}
+              </p>
+              {playback.audioUnavailable ? (
+                <p role="status" className="mt-3 text-sm text-muted">
+                  Audio is unavailable here. The visual guide and written pattern show the same
+                  notes and rests.
+                </p>
+              ) : null}
+              <div aria-label="Browse piece bars" className="mt-3 flex flex-wrap gap-2">
+                {Array.from({ length: bars }, (_, index) => (
+                  <Button
+                    key={index}
+                    variant="ghost"
+                    disabled={playback.running}
+                    aria-pressed={bar === index}
+                    onClick={() => setChosenBar(index)}
+                    className={cn(bar === index && "bg-raised text-ember")}
+                  >
+                    Bar {index + 1}
+                  </Button>
+                ))}
+              </div>
+              <p className="mt-2 text-xs text-muted">
+                {instrument === "drums"
+                  ? "K = kick · S = snare · T = tom · and = halfway between counts"
+                  : instrument === "guitar" ||
+                      instrument === "ukulele" ||
+                      instrument === "mandolin" ||
+                      instrument === "banjo"
+                    ? "↓ = downstroke · Numbers are beats"
+                    : instrument === "violin"
+                      ? "⊓ = down-bow · ∨ = up-bow · Numbers are beats"
+                      : instrument === "lapsteel"
+                        ? "↓ = brush · ⟋ = slide the bar · Numbers are beats"
+                        : "Numbers are beats"}
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              className="mt-6 h-auto min-h-12 w-full whitespace-normal py-3"
+              onClick={() => {
+                const part = record.scope !== "whole";
+                change({ type: "attempt" });
+                if (part) setPaused(true);
+              }}
+            >
+              <Check className="size-4 shrink-0" aria-hidden="true" />
+              {record.scope === "first"
+                ? "I tried the first bar"
+                : record.scope === "change"
+                  ? "I tried the change"
+                  : "I tried the whole piece"}
+            </Button>
+            <p className="mt-3 text-xs leading-relaxed text-muted">
+              Your own check-in. The app does not listen to or grade your playing.{" "}
+              {instrument === "vocals"
+                ? "Speaking or listening is also a way to explore this piece."
+                : "Try on your instrument or explore with the sounds above."}
+            </p>
+            <Button variant="ghost" className="mt-3 w-full" onClick={pause}>
+              {storageOk ? "Save and stop" : "Pause here"}
+            </Button>
+            <h3 className="mt-4 border-t border-border pt-4 font-medium">Shape your practice</h3>
+            <div className="mt-3 grid grid-cols-2 gap-3">
               <label className="flex min-w-0 flex-col gap-2 text-sm">
                 Tempo
                 <select
@@ -353,18 +540,13 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
                 <option value="variation">{piece.variation}</option>
               </select>
             </label>
-            {record.variation ? (
+            {record.variation && !guitar ? (
               <p className="mt-3 text-sm leading-relaxed text-muted">{piece.variationHint}</p>
             ) : null}
             <fieldset className="mt-5 min-w-0">
               <legend className="text-sm font-medium">How much of the piece?</legend>
               <div className="mt-3 flex flex-wrap gap-3">
-                {(
-                  [
-                    ["first", "First bar"],
-                    ["whole", "Whole piece"],
-                  ] as const
-                ).map(([scope, label]) => (
+                {scopes.map(([scope, label]) => (
                   <label
                     key={scope}
                     className={cn(
@@ -385,147 +567,44 @@ function MilestoneStudio({ instrument }: { instrument: InstrumentId }) {
                 ))}
               </div>
             </fieldset>
-            <p className="mt-3 text-xs leading-relaxed text-muted">
-              Four counts to get ready, then {record.scope === "first" ? "one bar" : "one pass"} ·
-              about {Math.ceil(((sequence.beats + 4) * 60) / record.bpm)} seconds. Playback stops at
-              the end.
-            </p>
-            <div className="mt-6 border-t border-border pt-5">
-              <h3 className="font-medium">
-                {playback.phase === "count"
-                  ? `Count in · ${playback.count} of 4`
-                  : `Bar ${bar + 1}${sequence.beats % 4 && bar === bars - 1 ? " · landing" : ` of ${bars}`}`}
-              </h3>
-              <ol aria-label="Piece pattern" className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {practiceBar(sequence, bar).map(({ beat, cues }) => (
-                  <li
-                    key={beat}
-                    className={cn(
-                      "min-w-0 rounded-lg border p-2",
-                      playback.cursor !== null && Math.floor(playback.cursor) === beat
-                        ? "border-ember bg-raised"
-                        : "border-border",
-                    )}
-                  >
-                    <p className="font-display text-lg font-semibold text-ember">
-                      {(beat % 4) + 1}
-                    </p>
-                    {cues.map((cue, index) => (
-                      <div
-                        key={index}
-                        title={cue.detail}
-                        className={cn(
-                          "mt-2 break-words text-xs leading-relaxed",
-                          playback.cursor === cue.beat ? "font-semibold text-fg" : "text-muted",
-                        )}
-                      >
-                        {cue.beat % 1 ? <span className="block text-dim">and</span> : null}
-                        {cue.label}
-                        <span className="sr-only">: {cue.detail}</span>
-                      </div>
-                    ))}
-                  </li>
-                ))}
-              </ol>
-              <div aria-label="Browse piece bars" className="mt-3 flex flex-wrap gap-2">
-                {Array.from({ length: bars }, (_, index) => (
-                  <Button
-                    key={index}
-                    variant="ghost"
-                    disabled={playback.running}
-                    aria-pressed={bar === index}
-                    onClick={() => setChosenBar(index)}
-                    className={cn(bar === index && "bg-raised text-ember")}
-                  >
-                    Bar {index + 1}
-                  </Button>
+            {piece.shapes ? (
+              <div
+                aria-label="Piece chord shapes"
+                className="mt-5 flex flex-wrap justify-center gap-3"
+              >
+                {piece.shapes.map((chord) => (
+                  <ChordDiagram key={chord} shape={practiceShape(instrument, chord)} compact />
                 ))}
               </div>
-              <p className="mt-2 text-xs text-muted">
-                {instrument === "drums"
-                  ? "K = kick · S = snare · T = tom · and = halfway between counts"
-                  : instrument === "guitar" ||
-                      instrument === "ukulele" ||
-                      instrument === "mandolin" ||
-                      instrument === "banjo"
-                    ? "↓ = downstroke · Numbers are beats"
-                    : instrument === "violin"
-                      ? "⊓ = down-bow · ∨ = up-bow · Numbers are beats"
-                      : instrument === "lapsteel"
-                        ? "↓ = brush · ⟋ = slide the bar · Numbers are beats"
-                        : "Numbers are beats"}
-              </p>
-              <Button
-                className="mt-5 w-full"
-                size="lg"
-                onClick={() => {
-                  if (playback.running) playback.stop();
-                  else {
-                    setChosenBar(0);
-                    void playback.play(record.bpm, record.guide);
-                  }
-                }}
-              >
-                {playback.running ? (
-                  <Square className="size-4" aria-hidden="true" />
-                ) : (
-                  <Play className="size-4" aria-hidden="true" />
-                )}
-                {playback.running ? "Stop guide" : "Play one pass"}
-              </Button>
-              <p role="status" className="mt-3 text-sm leading-relaxed text-muted">
-                {playback.phase === "done"
-                  ? "One pass finished. Try it again or check in below."
-                  : playback.running
-                    ? "The guide is playing. Stop whenever you need."
-                    : "Start when ready, or follow the written pattern."}
-              </p>
-              {playback.audioUnavailable ? (
-                <p role="status" className="mt-3 text-sm text-muted">
-                  Audio is unavailable here. The visual guide and written pattern show the same
-                  notes and rests.
-                </p>
-              ) : null}
-              {piece.shapes ? (
-                <div
-                  aria-label="Piece chord shapes"
-                  className="mt-5 flex flex-wrap justify-center gap-3"
-                >
-                  {piece.shapes.map((chord) => (
-                    <ChordDiagram key={chord} shape={practiceShape(instrument, chord)} compact />
-                  ))}
-                </div>
-              ) : null}
-            </div>
+            ) : null}
+            {simplify}
+            {guitar && !playback.running && (
+              <GuitarChange
+                key={`compare-${record.bpm}-${record.guide}-${record.variation}-${record.scope}`}
+                record={record}
+              />
+            )}
             <PracticeSounds
-              key={`${record.bpm}-${record.guide}-${record.variation}`}
+              key={`${record.bpm}-${record.guide}-${record.variation}-${record.scope}`}
               lesson={{ instrument }}
               exercise={sequence}
               disabled={playback.running}
               bpm={record.bpm}
             />
-            <Button
-              variant="secondary"
-              className="mt-6 h-auto min-h-12 w-full whitespace-normal py-3"
-              onClick={() => {
-                const first = record.scope === "first";
-                change({ type: "attempt" });
-                if (first) setPaused(true);
-              }}
-            >
-              <Check className="size-4 shrink-0" aria-hidden="true" />
-              {record.scope === "first" ? "I tried the first bar" : "I tried the whole piece"}
-            </Button>
-            <p className="mt-3 text-xs leading-relaxed text-muted">
-              Your own check-in. The app does not listen to or grade your playing.{" "}
-              {instrument === "vocals"
-                ? "Speaking or listening is also a way to explore this piece."
-                : "Try on your instrument or explore with the sounds above."}
-            </p>
-            <Button variant="ghost" className="mt-3 w-full" onClick={pause}>
-              {storageOk ? "Save and stop" : "Pause here"}
-            </Button>
           </>
+        )}
+        {guitar && !showPause && (
+          <div className="mt-5 border-t border-border pt-4">
+            <p className="text-sm leading-relaxed text-muted">
+              Play all four bars with bass and drums at {record?.bpm ?? piece.bpm} BPM. The guitar
+              part starts muted.
+            </p>
+            <Button asChild variant="secondary" className="mt-3 w-full">
+              <Link to="/stems" search={{ band: "guitar", bpm: record?.bpm ?? piece.bpm }}>
+                Play with the band
+              </Link>
+            </Button>
+          </div>
         )}
         {record?.saved && record.phase !== "saved" && !showPause ? (
           <details className="mt-5 rounded-lg border border-border p-4">

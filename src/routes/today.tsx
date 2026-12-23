@@ -9,13 +9,15 @@ import { DrumPads } from "@/components/drum-pads";
 import { InstrumentMark } from "@/components/instrument-mark";
 import { PianoKeyboard } from "@/components/piano-keyboard";
 import { unlockAudio } from "@/lib/spark/audio";
-import { rankFor, sparksFor, weekPulse, xpProgress } from "@/lib/spark/game";
+import { rankFor, xpProgress } from "@/lib/spark/game";
+import { instrumentActivity, suiteActivity } from "@/lib/spark/activity";
 import { BANJO_CHORDS, instrumentById, LAPSTEEL_CHORDS, lessonsFor, MANDOLIN_CHORDS, PIANO_VOICINGS, tracksFor, UKE_CHORDS } from "@/lib/spark/instruments";
 import { labCardFor, labSearchFor, stemLabCard } from "@/lib/spark/labs";
 import { dayCue, reentryCue, streakTone } from "@/lib/spark/psychology";
 import { feelCue, newThingLine } from "@/lib/spark/udl";
 import { DEFAULT_THEORY_SEARCH } from "@/lib/spark/theory";
 import { useSpark } from "@/store/spark";
+import { useLearning } from "@/store/learning";
 import { localDayKey } from "@/lib/utils";
 import { RoleTag } from "@/components/udl-chrome";
 
@@ -42,11 +44,15 @@ function TodayPage() {
   const tone = streakTone(progress, today);
   const rank = rankFor(progress.level);
   const xp = xpProgress(progress.xp);
-  const week = weekPulse(progress, today);
-  const sparks = sparksFor(progress);
+  const apps = useSpark((s) => s.apps);
+  const log = useLearning((s) => s.data.practiceLog);
+  const week = suiteActivity(apps, today, log);
+  const activity = instrumentActivity(apps, log, instrument, today);
+  const practiced = activity.at(-1)?.on;
+  const practiceDays = activity.filter((day) => day.on).length;
   const newThing = !done ? newThingLine(plan) : null;
   const slower = !done ? feelCue(progress) : null;
-  const returning = !done ? reentryCue(progress, today) : null;
+  const returning = !practiced && !activity.slice(-4).some((day) => day.on) ? reentryCue(progress, today) : null;
   const uke = instrument === "ukulele" && firstChord && UKE_CHORDS[firstChord]
     ? { id: firstChord, name: firstChord, ...UKE_CHORDS[firstChord] }
     : null;
@@ -74,7 +80,9 @@ function TodayPage() {
           </div>
         </div>
         <p className="mt-3 max-w-sm text-pretty text-muted">{plan.promise}</p>
-        <p className="mt-1 text-sm text-dim">{dayCue(plan, done)}</p>
+        <p className="mt-1 text-sm text-dim">
+          {practiced && !done ? "You’ve practised today. This loop is optional." : dayCue(plan, done)}
+        </p>
         {!done && returning ? <p className="mt-1 text-sm text-muted">{returning}</p> : null}
         {!done && newThing ? <p className="mt-1 text-sm text-muted">{newThing}</p> : null}
         {!done && slower ? <p className="mt-1 text-sm text-ember">{slower}</p> : null}
@@ -83,22 +91,24 @@ function TodayPage() {
       <section className="mx-4 mt-4 rounded-xl border border-border bg-surface p-5">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-[11px] uppercase tracking-[0.18em] text-dim">{plan.minutes} min plan</p>
+            <p className="text-[11px] uppercase tracking-[0.18em] text-dim">About {plan.minutes} min playing</p>
             <p className="mt-1 font-display text-xl font-semibold">{resume ? "Pick up your loop" : done ? "Done for today" : "Your loop"}</p>
           </div>
-          <div className="flex items-center gap-1 text-ember">
+          <div className="flex items-center gap-1 text-ember" title="Scored loop streak">
             <Flame className="size-4" />
-            <span className="tabular font-medium">{progress.streak}</span>
+            <span className="sr-only">Scored loop streak</span>
+            <span className="tabular font-medium">{tone === "fresh" ? 0 : progress.streak}</span>
             {tone === "held" ? <span className="text-xs text-dim">held</span> : null}
           </div>
         </div>
         <WeekPulseRow pulse={week} className="mt-4" />
-        {resume ? <p role="status" className="mt-4 text-sm text-ember">{resume.results.length} of {plan.items.length} exercises finished. Your current exercise starts fresh when you resume.</p> : null}
+        <p className="mt-1 text-xs text-muted">Practice days across all instruments</p>
+        {resume ? <p role="status" className="mt-4 text-sm text-ember">Scored practice · {resume.results.filter((result) => result.hits > 0).length} of {plan.items.length} exercises finished. {resume.visualAttempts ? "Confirm your unscored practice at the end. " : ""}Your current exercise starts fresh when you resume.</p> : null}
         <ol className="mt-5 space-y-3">
           {plan.items.map((item, i) => (
             <li key={item.id} className="flex items-center gap-3">
               <span className="flex size-8 items-center justify-center rounded-sm bg-raised tabular text-sm text-muted">
-                {resume?.results.some((r) => r.itemId === item.id) ? <Check className="size-4 text-good" aria-label="Finished" /> : i + 1}
+                {resume?.results.some((r) => r.itemId === item.id && r.hits > 0) ? <Check className="size-4 text-good" aria-label="Finished" /> : i + 1}
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-2">
@@ -197,7 +207,7 @@ function TodayPage() {
           <div className="flex items-baseline justify-between">
             <h2 className="font-display text-lg font-semibold">{rank.title}</h2>
             <p className="tabular text-sm text-muted">
-              {sparks} spark{sparks === 1 ? "" : "s"}
+              {practiceDays} of the last 28 days
             </p>
           </div>
           <p className="mt-1 text-sm text-muted">{rank.line}</p>

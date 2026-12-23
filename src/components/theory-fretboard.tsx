@@ -17,6 +17,7 @@ export function TheoryFretboard({
   rootPc,
   qualityId,
   scalePcs = [],
+  spellings,
   voicing,
   preferFlats = false,
   labels = STRING_LABELS,
@@ -27,6 +28,7 @@ export function TheoryFretboard({
   rootPc: number;
   qualityId: string;
   scalePcs?: number[];
+  spellings?: Map<number, string>;
   voicing?: (number | null)[];
   preferFlats?: boolean;
   labels?: readonly string[];
@@ -62,6 +64,7 @@ export function TheoryFretboard({
                 rootPc={rootPc}
                 qualityId={qualityId}
                 scaleSet={scaleSet}
+                spellings={spellings}
                 voicingFret={voicing?.[i] ?? null}
                 preferFlats={preferFlats}
                 openPc={openPc}
@@ -100,6 +103,7 @@ function FretRow({
   rootPc,
   qualityId,
   scaleSet,
+  spellings,
   voicingFret,
   preferFlats,
   openPc,
@@ -112,6 +116,7 @@ function FretRow({
   rootPc: number;
   qualityId: string;
   scaleSet: Set<number>;
+  spellings?: Map<number, string>;
   voicingFret: number | null;
   preferFlats: boolean;
   openPc?: number[];
@@ -134,7 +139,7 @@ function FretRow({
           toneClass(openRole, scaleSet.has(open.pc)) || "text-muted",
           voicingFret === 0 && "ring-1 ring-fg",
         )}
-        aria-label={`Open ${open.name}`}
+        aria-label={`Open ${spellings?.get(open.pc) ?? open.name}`}
       >
         {label}
       </button>
@@ -154,7 +159,7 @@ function FretRow({
               "relative flex h-7 items-center justify-center rounded-[3px] border border-border/80 bg-raised/60",
               inVoicing && "ring-1 ring-fg",
             )}
-            aria-label={`${note.name} string ${stringCount - stringIndex} fret ${fret}`}
+            aria-label={`${spellings?.get(note.pc) ?? note.name} string ${stringCount - stringIndex} fret ${fret}`}
           >
             {painted ? (
               <span
@@ -177,10 +182,12 @@ export function ChromaticStrip({
   rootPc,
   qualityId,
   preferFlats,
+  spellings,
 }: {
   rootPc: number;
   qualityId: string;
   preferFlats: boolean;
+  spellings?: Map<number, string>;
 }) {
   return (
     <div className="grid grid-cols-12 gap-0.5" aria-label="Intervals from the root">
@@ -197,7 +204,9 @@ export function ChromaticStrip({
             >
               {role ?? ""}
             </div>
-            <span className="text-[9px] text-dim">{noteName(pc, preferFlats)}</span>
+            <span className="text-[9px] text-dim">
+              {spellings?.get(pc) ?? noteName(pc, preferFlats)}
+            </span>
           </div>
         );
       })}

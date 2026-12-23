@@ -1,4 +1,5 @@
 import { INSTRUMENTS, type InstrumentId } from "./instruments.ts";
+import { mergePracticeLogs } from "./activity.ts";
 import { localDayKey } from "../utils.ts";
 import { emptyLearning, parseLearning, type LearningState } from "./learning.ts";
 import { restoreCheckpoint } from "./checkpoint.ts";
@@ -239,6 +240,7 @@ export function profileSnapshotHasData(snapshot: ProfileSnapshot): boolean {
   );
   const learning = snapshot.learning;
   const hasLearning =
+    Object.keys(learning.practiceLog).length > 0 ||
     Object.keys(learning.records).length > 0 ||
     Object.keys(learning.profiles).length > 0 ||
     Object.keys(learning.milestones).length > 0 ||
@@ -382,6 +384,7 @@ function mergeLearning(
   }
   return parseLearning(JSON.stringify({
     version: 1,
+    practiceLog: mergePracticeLogs(local.practiceLog, cloud.practiceLog),
     records,
     active,
     pace: chooseChanged(local.pace, cloud.pace, base?.pace, hasBase) ?? cloud.pace,

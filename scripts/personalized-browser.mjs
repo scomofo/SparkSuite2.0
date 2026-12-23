@@ -69,6 +69,8 @@ async function capture(name, widths = [1280, 390, 320]) {
 }
 try {
   await page.goto(url, { waitUntil: "networkidle" });
+  await button("Play reference").click();
+  await button("Stop reference").click();
   await link("Choose my starting point").press("Enter");
   await heading("Make room for your kind of practice.").waitFor();
   await capture("setup");
@@ -79,6 +81,8 @@ try {
   await link("Start my next lesson").click();
   await currentLesson(learningPath("guitar")[0].title).waitFor();
   await button("Let me try it").click();
+  await link("Open guided exercise").waitFor();
+  await button("Save and stop").click();
   await heading("That step counts.").waitFor();
   await link("Done for now").click();
 
@@ -207,6 +211,50 @@ try {
   await page.getByText("Saving your piece…", { exact: true }).waitFor({ state: "hidden" });
   assert.equal(await page.getByLabel("Piece tempo").inputValue(), "40");
   assert.equal((await saved()).milestones.guitar.note, snapshot.note);
+
+  // A deliberately shortened revisit keeps the original arrangement separate.
+  await page.getByLabel("Piece tempo").selectOption("70");
+  await button("Practise just Em → G at 60 BPM").click();
+  await page.getByRole("radio", { name: /Em → G · bars/ }).waitFor();
+  await page.waitForFunction(() =>
+    JSON.parse(localStorage.getItem("sparksuite.learning.v1")).milestones.guitar.scope === "change",
+  );
+  await page.reload({ waitUntil: "networkidle" });
+  assert.equal(await page.getByLabel("Piece tempo").inputValue(), "60");
+  assert.equal(await page.getByLabel("Piece guide").inputValue(), "silent");
+  assert.equal(await button("Bar 3").count(), 0);
+  await button("Hear Saved · 40 BPM").click();
+  await button("Stop Saved · 40 BPM").click();
+  await button("Hear Current · 60 BPM").click();
+  await page.keyboard.press("Escape");
+  await button("Hear Current · 60 BPM").waitFor();
+  const logBefore = (await saved()).practiceLog;
+  await page.locator("summary", { hasText: "Try the timing with two taps" }).click();
+  for (const gap of [3000, 4000]) {
+    await button("Tap Em").click();
+    await page.clock.fastForward(gap);
+    await button("Tap G").click();
+    await page.getByText("Saving your piece…", { exact: true }).waitFor({ state: "hidden" });
+  }
+  await button("Hear Previous").click();
+  await button("Hear Latest").click();
+  await button("Stop Latest").click();
+  await capture("compare", [390, 320]);
+  await link("Play with the band").click();
+  assert.equal(await page.getByLabel("Band tempo").inputValue(), "60");
+  assert.equal(await page.getByRole("list", { name: "Band chords" }).getByRole("listitem").count(), 4);
+  await button("Play").click();
+  await button("Pause").click();
+  const returned = await saved();
+  assert.deepEqual(returned.practiceLog, logBefore, "Playing guides is not a self-reported attempt");
+  assert.equal(returned.milestones.guitar.changes.length, 2);
+  assert.deepEqual(returned.milestones.guitar.saved, snapshot);
+  await page.goto(url, { waitUntil: "networkidle" });
+  await page.getByText("Bars 1–2 · Em → G · 60 BPM · Visual only", { exact: true }).waitFor();
+  await link("Resume my piece").click();
+  await button("I tried the change").click();
+  await heading("That practice counts.").waitFor();
+  assert.deepEqual((await saved()).milestones.guitar.saved, snapshot);
 
   // A five-minute choice creates a whole-piece starting point; returning to another
   // instrument restores its own preference rather than copying this setup.

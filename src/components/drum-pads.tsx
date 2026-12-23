@@ -14,7 +14,7 @@ export function DrumPads({
   disabled,
 }: {
   active: number | null;
-  expected?: number | null;
+  expected?: number | number[] | null;
   onHit: (pad: number) => void;
   disabled?: boolean;
 }) {
@@ -38,7 +38,7 @@ export function DrumPads({
             "flex h-24 items-center justify-center rounded-lg border font-display text-lg font-semibold transition-colors duration-(--motion-quick)",
             active === p.i
               ? "border-accent bg-accent text-accent-fg"
-              : expected === p.i
+              : (Array.isArray(expected) ? expected.includes(p.i) : expected === p.i)
                 ? "border-ember bg-raised text-ember"
                 : "border-border bg-raised text-fg",
           )}

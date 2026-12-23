@@ -1,4 +1,6 @@
 import { isDayKey, localDayKey } from "../utils.ts";
+import { recordPractice } from "./activity.ts";
+import { changeTiming, parseChangeTimings, type ChangeTiming } from "./change-timing.ts";
 import { learningPath } from "./curriculum.ts";
 import { INSTRUMENTS, type InstrumentId } from "./instruments.ts";
 import {
@@ -347,7 +349,12 @@ export const MUSICAL_MILESTONES: MusicalMilestone[] = [
     variation: "Slur the pairs",
     variationHint:
       "In the first three bars, play D–E in one down-bow, then F♯ alone on an up-bow. End with one held D down-bow.",
-    lessons: ["violin-open-strings-and-bow", "violin-bow-pulse", "violin-first-finger", "violin-d-tetrachord"],
+    lessons: [
+      "violin-open-strings-and-bow",
+      "violin-bow-pulse",
+      "violin-first-finger",
+      "violin-d-tetrachord",
+    ],
     bpm: 50,
     beats: 16,
     cues: violin,
@@ -405,7 +412,7 @@ export type MilestoneVersion = {
 };
 export type MilestoneRecord = {
   phase: "play" | "reflect" | "saved";
-  scope: "first" | "whole";
+  scope: "first" | "change" | "whole";
   bpm: number;
   guide: PracticeGuide;
   variation: boolean;
@@ -413,13 +420,23 @@ export type MilestoneRecord = {
   reflection?: MilestoneVersion["reflection"];
   note: string;
   saved?: MilestoneVersion;
+  changes?: ChangeTiming[];
 };
+export function guitarPart(scope: MilestoneRecord["scope"]) {
+  return scope === "first"
+    ? "Bar 1 · Em"
+    : scope === "change"
+      ? "Bars 1–2 · Em → G"
+      : "Em → G → Em → Em";
+}
+export const GUIDE_NAMES = { notes: "Notes + click", pulse: "Click only", silent: "Visual only" };
 export function milestoneSequence(
   piece: MusicalMilestone,
   variation: boolean,
   scope: MilestoneRecord["scope"] = "whole",
 ) {
-  const beats = scope === "first" ? 4 : piece.beats;
+  const beats =
+    scope === "first" ? 4 : scope === "change" && piece.instrument === "guitar" ? 8 : piece.beats;
   return {
     beats,
     cues: (variation ? piece.alternate : piece.cues).filter((cue) => cue.beat < beats),
@@ -438,13 +455,22 @@ export function parseMilestone(
       : undefined;
   const record: MilestoneRecord = {
     phase: value.phase === "reflect" || value.phase === "saved" ? value.phase : "play",
-    scope: value.scope === "first" ? "first" : "whole",
+    scope:
+      value.scope === "first"
+        ? "first"
+        : value.scope === "change" && instrument === "guitar"
+          ? "change"
+          : "whole",
     bpm: practice.bpm,
     guide: practice.guide,
     variation: value.variation === true,
     firstBarTried: value.firstBarTried === true,
     note: typeof value.note === "string" ? value.note.slice(0, 240) : "",
   };
+  if (instrument === "guitar") {
+    const changes = parseChangeTimings(value.changes);
+    if (changes.length) record.changes = changes;
+  }
   if (reflection && record.phase !== "play") record.reflection = reflection;
   if (value.saved && typeof value.saved === "object") {
     const saved = value.saved as Record<string, unknown>;
@@ -463,7 +489,7 @@ export function parseMilestone(
       };
     }
   }
-  if (record.scope === "first" && record.phase !== "play") {
+  if (record.scope !== "whole" && record.phase !== "play") {
     record.phase = "play";
     delete record.reflection;
   }
@@ -485,6 +511,7 @@ export function beginMilestone(data: LearningState, instrument: InstrumentId): L
           firstBarTried: old?.firstBarTried ?? false,
           note: "",
           ...(old?.saved ? { saved: old.saved } : {}),
+          ...(old?.changes ? { changes: old.changes } : {}),
         };
   return {
     ...data,
@@ -503,6 +530,8 @@ export type MilestoneAction =
   | { type: "attempt" }
   | { type: "reflect"; reflection: MilestoneVersion["reflection"] }
   | { type: "note"; note: string }
+  | { type: "tap"; bpm: number; elapsedMs: number }
+  | { type: "simplify" }
   | { type: "retry" }
   | { type: "replay" }
   | { type: "save" };
@@ -522,11 +551,16 @@ export function updateMilestone(
       if (action.guide === "notes" || action.guide === "pulse" || action.guide === "silent")
         record.guide = action.guide;
       if (typeof action.variation === "boolean") record.variation = action.variation;
-      if (action.scope === "first" || action.scope === "whole") record.scope = action.scope;
+      if (
+        action.scope === "first" ||
+        action.scope === "whole" ||
+        (action.scope === "change" && instrument === "guitar")
+      )
+        record.scope = action.scope;
       break;
     case "attempt":
       if (record.phase !== "play") return data;
-      if (record.scope === "first") {
+      if (record.scope !== "whole") {
         record.scope = "whole";
         record.firstBarTried = true;
       } else record.phase = "reflect";
@@ -539,6 +573,23 @@ export function updateMilestone(
     case "note":
       if (record.phase !== "reflect") return data;
       record.note = action.note.slice(0, 240);
+      break;
+    case "tap": {
+      const take = changeTiming(action.bpm, action.elapsedMs);
+      if (!take || record.phase !== "play" || instrument !== "guitar" || record.bpm !== take.bpm)
+        return data;
+      record.changes = [...(record.changes ?? []), take].slice(-2);
+      break;
+    }
+    case "simplify":
+      if (instrument !== "guitar") return data;
+      record.phase = "play";
+      record.scope = "change";
+      record.variation = false;
+      record.bpm = practiceTempo(record.bpm - 10);
+      // Respect a visual-only preference during a retry.
+      if (record.guide !== "silent") record.guide = "notes";
+      delete record.reflection;
       break;
     case "retry":
       record.phase = "play";
@@ -577,7 +628,7 @@ export function updateMilestone(
       break;
   }
   return {
-    ...data,
+    ...(action.type === "attempt" ? recordPractice(data, instrument, "piece", today) : data),
     focus: { ...data.focus, [instrument]: "milestone" },
     milestones: { ...data.milestones, [instrument]: record },
   };

@@ -122,6 +122,9 @@ export type SessionResult = {
   stars: number;
   xp: number;
   items: ItemResult[];
+  /** Unscored exercises, kept separate from the assessed results. */
+  visualAttempts?: number;
+  noHitAttempts?: number;
   peakCombo?: number;
   leveledUp?: boolean;
   newMarks?: string[];

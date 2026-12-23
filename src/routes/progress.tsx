@@ -4,8 +4,13 @@ import { AppShell } from "@/components/app-shell";
 import { SavedMusic } from "@/components/milestone-card";
 import { MarkList } from "@/components/game-chrome";
 import { Button } from "@/components/ui/button";
-import { dayLabel } from "@/lib/spark/activity";
-import { rankFor, recentDays, sparksFor } from "@/lib/spark/game";
+import {
+  dayLabel,
+  instrumentActivity,
+  PRACTICE_LABEL,
+  practiceHistory,
+} from "@/lib/spark/activity";
+import { rankFor } from "@/lib/spark/game";
 import {
   INSTRUMENTS,
   instrumentById,
@@ -14,6 +19,7 @@ import {
   tracksFor,
 } from "@/lib/spark/instruments";
 import { useSpark } from "@/store/spark";
+import { useLearning } from "@/store/learning";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/progress")({ component: ProgressPage });
@@ -24,11 +30,14 @@ function ProgressPage() {
   const selectInstrument = useSpark((s) => s.selectInstrument);
   const hydrated = useSpark((s) => s.hydrated);
   const inst = instrumentById(instrument);
-  const days = recentDays(undefined, 28);
+  const apps = useSpark((s) => s.apps);
+  const log = useLearning((s) => s.data.practiceLog);
+  const storageOk = useLearning((s) => s.storageOk);
+  const today = useSpark((s) => s.plan.date);
+  const days = instrumentActivity(apps, log, instrument, today);
   const lessons = lessonsFor(instrument);
   const rank = rankFor(progress.level);
-  const played = progress.history.length > 0;
-  const history = progress.history.slice(-8).reverse();
+  const history = practiceHistory(apps, log, 8, instrument);
 
   if (!hydrated)
     return (
@@ -71,15 +80,23 @@ function ProgressPage() {
           </div>
         </header>
         <SavedMusic />
+        {!storageOk ? (
+          <p role="status" className="mt-4 text-sm text-ember">
+            Practice check-ins may be missing or unsaved. Keep this tab open.
+          </p>
+        ) : null}
         <dl className="mt-8 grid grid-cols-3 gap-3">
           {[
-            { label: "Practice days", value: sparksFor(progress) },
+            { label: "Days / 28", value: days.filter((day) => day.on).length },
             { label: "Total XP", value: progress.xp },
             { label: "Best combo", value: progress.bestCombo },
           ].map((stat) => (
-            <div key={stat.label} className="rounded-lg border border-border bg-surface p-4 sm:p-5">
-              <dt className="text-xs text-muted sm:text-sm">{stat.label}</dt>
-              <dd className="mt-2 font-display text-2xl font-semibold tabular sm:text-3xl">
+            <div
+              key={stat.label}
+              className="rounded-lg border border-border bg-surface px-2 py-4 text-center sm:p-5"
+            >
+              <dt className="min-h-8 text-xs text-muted sm:min-h-0 sm:text-sm">{stat.label}</dt>
+              <dd className="mt-2 font-display text-base font-semibold tabular sm:text-3xl">
                 {stat.value.toLocaleString("en")}
               </dd>
             </div>
@@ -93,36 +110,44 @@ function ProgressPage() {
             <h2 id="activity-heading" className="font-display text-xl font-semibold">
               The last 28 days
             </h2>
-            <p className="mt-2 text-sm text-muted">Every lit square is a day you practised.</p>
+            <p className="mt-2 text-sm text-muted">
+              Each day counts once for {inst.name.toLowerCase()}. A filled square includes a scored
+              loop. An outlined square shows self-reported practice.
+            </p>
             <div
               className="mt-5 grid grid-cols-7 gap-2 text-center text-xs text-muted"
               aria-hidden="true"
             >
-              {days.slice(0, 7).map((day) => (
+              {days.slice(0, 7).map(({ key: day }) => (
                 <span key={day}>{dayLabel(day, { weekday: "short" })}</span>
               ))}
             </div>
             <ol className="mt-2 grid grid-cols-7 gap-2" aria-label="Practice days">
-              {days.map((day) => (
-                <li
-                  key={day}
-                  title={`${dayLabel(day)}: ${progress.dailyComplete[day] ? "Practised" : "Rest day"}`}
-                  className={cn(
-                    "flex min-h-11 items-center justify-center gap-1 rounded-sm text-sm tabular",
-                    progress.dailyComplete[day]
-                      ? "bg-accent text-accent-fg"
-                      : "bg-raised text-muted",
-                  )}
-                >
-                  <span aria-hidden="true">{Number(day.slice(-2))}</span>
-                  {progress.dailyComplete[day] ? (
-                    <Check className="size-3" aria-hidden="true" />
-                  ) : null}
-                  <span className="sr-only">
-                    {dayLabel(day)}: {progress.dailyComplete[day] ? "Practised" : "Rest day"}
-                  </span>
-                </li>
-              ))}
+              {days.map(({ key: day, on, reported, scored }) => {
+                const names = [
+                  ...(scored ? ["Scored loop"] : []),
+                  ...reported.map((kind) => `${PRACTICE_LABEL[kind]} (self-reported)`),
+                ];
+                const label = `${dayLabel(day)} · ${names.join(", ") || "Rest day"}`;
+                return (
+                  <li
+                    key={day}
+                    title={label}
+                    className={cn(
+                      "flex min-h-11 flex-col items-center justify-center rounded-sm text-sm tabular sm:flex-row sm:gap-1",
+                      scored
+                        ? "bg-accent text-accent-fg"
+                        : on
+                          ? "border border-ember text-ember"
+                          : "bg-raised text-muted",
+                    )}
+                  >
+                    <span aria-hidden="true">{Number(day.slice(-2))}</span>
+                    {on ? <Check className="size-3" aria-hidden="true" /> : null}
+                    <span className="sr-only">{label}</span>
+                  </li>
+                );
+              })}
             </ol>
             <p className="mt-5 text-sm text-muted">
               Rest days leave room for the next good session.
@@ -133,37 +158,43 @@ function ProgressPage() {
             aria-labelledby="path-heading"
           >
             <h2 id="path-heading" className="font-display text-xl font-semibold">
-              Your learning path
+              Scored loop progress
             </h2>
-            <ul className="mt-5 space-y-5">
-              {tracksFor(instrument).map((track) => {
-                const trackLessons = lessons.filter((lesson) => lesson.trackId === track.id);
-                const mastery = trackLessons.length
-                  ? Math.round(
-                      (trackLessons.reduce(
-                        (sum, lesson) => sum + (progress.mastery[lesson.id] ?? 0),
-                        0,
-                      ) /
-                        trackLessons.length) *
-                        100,
-                    )
-                  : 0;
-                return (
-                  <li key={track.id}>
-                    <div className="mb-2 flex justify-between gap-3 text-sm">
-                      <span>{track.name}</span>
-                      <span className="tabular text-muted">{mastery}%</span>
-                    </div>
-                    <progress
-                      className="studio-progress"
-                      value={mastery}
-                      max={100}
-                      aria-label={`${track.name} mastery`}
-                    />
-                  </li>
-                );
-              })}
-            </ul>
+            <p className="mt-2 text-sm text-muted">
+              Only scored exercises change these estimates. Self-reported practice counts toward
+              your week.
+            </p>
+            {progress.history.length > 0 && (
+              <ul className="mt-5 space-y-5">
+                {tracksFor(instrument).map((track) => {
+                  const trackLessons = lessons.filter((lesson) => lesson.trackId === track.id);
+                  const mastery = trackLessons.length
+                    ? Math.round(
+                        (trackLessons.reduce(
+                          (sum, lesson) => sum + (progress.mastery[lesson.id] ?? 0),
+                          0,
+                        ) /
+                          trackLessons.length) *
+                          100,
+                      )
+                    : 0;
+                  return (
+                    <li key={track.id}>
+                      <div className="mb-2 flex justify-between gap-3 text-sm">
+                        <span>{track.name}</span>
+                        <span className="tabular text-muted">{mastery}%</span>
+                      </div>
+                      <progress
+                        className="studio-progress"
+                        value={mastery}
+                        max={100}
+                        aria-label={`${track.name} mastery`}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
             <Button asChild variant="ghost" className="mt-5">
               <Link to="/skills">Explore all lessons</Link>
             </Button>
@@ -181,33 +212,45 @@ function ProgressPage() {
           <h2 id="history-heading" className="font-display text-2xl font-semibold">
             Session history
           </h2>
-          {played ? (
+          {history.length ? (
             <div className="mt-4 overflow-hidden rounded-lg border border-border">
               <table className="w-full text-left text-sm">
                 <caption className="sr-only">Recent {inst.name} sessions</caption>
                 <thead className="bg-surface text-muted">
                   <tr>
                     <th scope="col" className="p-4 font-medium">
-                      Date
+                      Practice
                     </th>
                     <th scope="col" className="p-4 font-medium">
-                      Timing
-                    </th>
-                    <th scope="col" className="p-4 font-medium">
-                      XP
+                      Result
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {history.map((entry, index) => (
-                    <tr key={`${entry.date}-${index}`}>
-                      <th scope="row" className="p-4 font-normal">
-                        {dayLabel(entry.date, { month: "short", day: "numeric", year: "numeric" })}
+                  {history.map((entry) => (
+                    <tr key={entry.key}>
+                      <th scope="row" className="p-3 font-normal sm:p-4">
+                        {entry.kind === "scored" ? "Scored loop" : PRACTICE_LABEL[entry.kind]}
+                        <span className="block text-xs text-muted">
+                          {dayLabel(entry.date, {
+                            month: "short",
+                            day: "numeric",
+                            year: "numeric",
+                          })}
+                        </span>
                       </th>
-                      <td className="p-4 tabular text-muted">
-                        {Math.round(entry.accuracy * 100)}%
+                      <td className="p-3 tabular text-muted sm:p-4">
+                        {entry.kind === "scored" ? (
+                          <>
+                            {Math.round(entry.accuracy * 100)}%{" "}
+                            <span className="text-ember">+{entry.xp} XP</span>
+                          </>
+                        ) : (
+                          <>
+                            Self-reported <span className="block text-xs">Unscored</span>
+                          </>
+                        )}
                       </td>
-                      <td className="p-4 tabular text-ember">+{entry.xp}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -220,8 +263,8 @@ function ProgressPage() {
                 A fresh page for {inst.name.toLowerCase()}.
               </h3>
               <p className="mt-2 max-w-lg text-sm text-muted">
-                Finish a loop to see your timing, XP, and practice history. No scores to chase
-                before you begin.
+                Confirm a lesson, piece or loop attempt to add a practice day. Scored loops also
+                show your score and XP.
               </p>
               <Button asChild className="mt-5">
                 <Link to="/today">Open today's loop</Link>
@@ -229,7 +272,8 @@ function ProgressPage() {
             </div>
           )}
           <p className="mt-5 text-xs text-muted">
-            Progress stays in this browser. Timing scores reflect the on-screen exercises.
+            Practice check-ins are grouped by activity each day. A loop score reflects the cues the
+            app could assess.
           </p>
         </section>
       </div>

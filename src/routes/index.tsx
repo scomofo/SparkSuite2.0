@@ -4,12 +4,19 @@ import { AppShell } from "@/components/app-shell";
 import { InstrumentMark } from "@/components/instrument-mark";
 import { LearningCard } from "@/components/learning-card";
 import { Button } from "@/components/ui/button";
-import { dayLabel, recentSessions, suiteActivity } from "@/lib/spark/activity";
-import { rankFor, sparksFor, WEEK_GOAL, xpProgress } from "@/lib/spark/game";
+import {
+  dayLabel,
+  instrumentActivity,
+  PRACTICE_LABEL,
+  practiceHistory,
+  suiteActivity,
+} from "@/lib/spark/activity";
+import { rankFor, WEEK_GOAL, xpProgress } from "@/lib/spark/game";
 import { INSTRUMENTS, instrumentById, type InstrumentId } from "@/lib/spark/instruments";
 import { defaultProgress } from "@/lib/spark/storage";
 import { useSpark } from "@/store/spark";
-import { cn, localDayKey } from "@/lib/utils";
+import { useLearning } from "@/store/learning";
+import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/")({ component: SuiteHome });
 
@@ -25,10 +32,14 @@ function SuiteHome() {
   const progress = apps[active] ?? defaultProgress();
   const rank = rankFor(progress.level);
   const xp = xpProgress(progress.xp);
-  const week = suiteActivity(apps);
-  const recent = recentSessions(apps, 3);
-  const resume = session?.plan.date === localDayKey();
-  const played = Object.values(apps).some((p) => p && p.history.length > 0);
+  const log = useLearning((s) => s.data.practiceLog);
+  const today = useSpark((s) => s.plan.date);
+  const week = suiteActivity(apps, today, log);
+  const recent = practiceHistory(apps, log, 3);
+  const resume = session?.plan.date === today;
+  const played = recent.length > 0;
+  const playedActive =
+    progress.history.length > 0 || Object.values(log).some((day) => day[active]?.length);
   function open(id: InstrumentId) {
     selectInstrument(id);
     void navigate({ to: "/today" });
@@ -73,7 +84,11 @@ function SuiteHome() {
               <InstrumentMark id={active} className="size-24 sm:size-36" />
               <div className="min-w-0">
                 <p className="studio-label">
-                  {resume ? "Ready when you are" : played ? "On your stand" : "Your first session"}
+                  {resume
+                    ? "Ready when you are"
+                    : playedActive
+                      ? "On your stand"
+                      : "Your first session"}
                 </p>
                 <h2
                   id="continue-heading"
@@ -86,7 +101,8 @@ function SuiteHome() {
                 </p>
                 {resume ? (
                   <p className="mt-2 text-sm text-ember">
-                    {session.results.length} exercises finished · place saved
+                    Exercise {Math.min(session.index + 1, session.plan.items.length)} of{" "}
+                    {session.plan.items.length} · place saved
                   </p>
                 ) : (
                   <p className="mt-2 text-sm text-muted">{featured.kicker}</p>
@@ -164,7 +180,7 @@ function SuiteHome() {
             <p className="mt-5 text-sm leading-relaxed text-muted">
               {week.held
                 ? "Your week is held. Let the next session be for the joy of it."
-                : "Any instrument counts. Three days of showing up is a week well played."}
+                : "Lesson attempts, pieces and loops all count. One day counts once across instruments."}
             </p>
             <Link
               to="/progress"
@@ -184,8 +200,9 @@ function SuiteHome() {
           <ul className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {INSTRUMENTS.map((inst) => {
               const p = apps[inst.id];
-              const played = (p?.history.length ?? 0) > 0;
-              const sparks = p ? sparksFor(p) : 0;
+              const practiceDays = instrumentActivity(apps, log, inst.id, today).filter(
+                (day) => day.on,
+              ).length;
               return (
                 <li key={inst.id}>
                   <button
@@ -202,9 +219,11 @@ function SuiteHome() {
                     <div className="min-w-0 flex-1">
                       <p className="font-display text-lg font-semibold">{inst.name}</p>
                       <p className="mt-1 text-sm text-muted">
-                        {played
-                          ? `${rankFor(p?.level ?? 1).title} · ${sparks} practice ${sparks === 1 ? "day" : "days"}`
-                          : "Start your first loop"}
+                        {practiceDays
+                          ? `${practiceDays} of the last 28 days`
+                          : p?.history.length
+                            ? "Return to your loop"
+                            : "Start your first loop"}
                       </p>
                     </div>
                   </button>
@@ -220,25 +239,28 @@ function SuiteHome() {
           {recent.length ? (
             <ul className="mt-3 divide-y divide-border">
               {recent.map((entry) => (
-                <li
-                  key={`${entry.instrument.id}-${entry.index}`}
-                  className="flex flex-wrap items-center gap-4 py-4"
-                >
+                <li key={entry.key} className="flex flex-wrap items-center gap-4 py-4">
                   <InstrumentMark id={entry.instrument.id} className="size-11" />
                   <div className="flex-1">
                     <p className="font-medium">{entry.instrument.name}</p>
                     <p className="mt-1 text-sm text-muted">{dayLabel(entry.date)}</p>
                   </div>
-                  <p className="text-sm text-muted tabular">
-                    {Math.round(entry.accuracy * 100)}% timing
-                  </p>
-                  <p className="text-sm text-ember tabular">+{entry.xp} XP</p>
+                  {entry.kind === "scored" ? (
+                    <p className="text-sm text-muted tabular">
+                      Scored loop · {Math.round(entry.accuracy * 100)}% · +{entry.xp} XP
+                    </p>
+                  ) : (
+                    <p className="text-sm text-muted">
+                      {PRACTICE_LABEL[entry.kind]} · Self-reported
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>
           ) : (
             <p className="mt-3 rounded-lg border border-dashed border-border p-5 text-sm leading-relaxed text-muted">
-              Your first finished loop starts the story. Your sessions will appear here as you play.
+              Confirm an attempt in a lesson, piece or loop to see it here. Scored loops appear
+              automatically.
             </p>
           )}
         </section>

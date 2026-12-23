@@ -18,6 +18,8 @@ import {
 import { beginMilestone, updateMilestone, type MilestoneAction } from "@/lib/spark/milestones";
 import type { InstrumentId } from "@/lib/spark/instruments";
 import type { LearningProfile } from "@/lib/spark/learning-profile";
+import { recordPractice } from "@/lib/spark/activity";
+import { localDayKey } from "@/lib/utils";
 
 type LearningStore = {
   data: LearningState;
@@ -41,6 +43,7 @@ type LearningStore = {
   milestoneAction: (instrument: InstrumentId, action: MilestoneAction) => void;
   beginPractice: (id: string) => void;
   practiceAction: (id: string, action: PracticeAction) => void;
+  confirmLoopPractice: (instrument: InstrumentId, date: string) => void;
 };
 
 export const useLearning = create<LearningStore>((set, get) => {
@@ -125,7 +128,8 @@ export const useLearning = create<LearningStore>((set, get) => {
     begin: (id) => update((data) => beginLearning(data, id)),
     advance: (id) => {
       const expectedStep = get().data.records[id]?.step;
-      update((data) => data.records[id]?.step === expectedStep ? advanceLearning(data, id) : data);
+      const today = localDayKey();
+      update((data) => data.records[id]?.step === expectedStep ? advanceLearning(data, id, today) : data);
     },
     answer: (id, answer) => update((data) => answerLearning(data, id, answer), true),
     assist: (id) => update((data) => assistLearning(data, id)),
@@ -147,16 +151,22 @@ export const useLearning = create<LearningStore>((set, get) => {
     skipSetup: (instrument) =>
       update((data) => ({ ...data, skippedSetup: { ...data.skippedSetup, [instrument]: true } })),
     beginMilestone: (instrument) => update((data) => beginMilestone(data, instrument)),
-    milestoneAction: (instrument, action) =>
+    milestoneAction: (instrument, action) => {
+      const today = localDayKey();
       update(
-        (data) => updateMilestone(data, instrument, action),
+        (data) => updateMilestone(data, instrument, action, today),
         action.type === "settings" || action.type === "reflect" || action.type === "note",
-      ),
+      );
+    },
     beginPractice: (id) => update((data) => beginLessonPractice(data, id)),
-    practiceAction: (id, action) =>
+    practiceAction: (id, action) => {
+      const today = localDayKey();
       update(
-        (data) => updateLessonPractice(data, id, action),
+        (data) => updateLessonPractice(data, id, action, today),
         ["tempo", "guide", "reflect", "retry-focus", "project-choice"].includes(action.type),
-      ),
+      );
+    },
+    confirmLoopPractice: (instrument, date) =>
+      update((data) => recordPractice(data, instrument, "loop", date)),
   };
 });

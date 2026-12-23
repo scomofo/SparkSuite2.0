@@ -1,4 +1,5 @@
 import { CHORDS } from "@/lib/spark/guitar";
+import { diagramBarre } from "@/lib/spark/theory";
 import type { ChordShape } from "@/lib/spark/types";
 import { cn } from "@/lib/utils";
 
@@ -37,19 +38,7 @@ export function ChordDiagram({
   const stringX = (i: number) => padX + (n === 1 ? innerW / 2 : (innerW * i) / (n - 1));
   const fretY = (f: number) => padY + (innerH * f) / shown;
 
-  const barreFret = (() => {
-    const counts = new Map<number, number[]>();
-    frets.forEach((f, i) => {
-      if (f == null || f < start) return;
-      const arr = counts.get(f) ?? [];
-      arr.push(i);
-      counts.set(f, arr);
-    });
-    for (const [f, idxs] of counts) {
-      if (idxs.length >= 3 && f === start) return { fret: f, from: idxs[0], to: idxs[idxs.length - 1] };
-    }
-    return null;
-  })();
+  const barreFret = diagramBarre(frets, start);
 
   const body = (
     <div className={cn("flex flex-col items-center gap-1.5", className)}>

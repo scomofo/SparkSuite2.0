@@ -47,7 +47,7 @@ try {
   const failedRequests = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error") errors.push(message.text());
+    if (message.type() === "error") errors.push(`${message.text()} (${message.location().url})`);
   });
   page.on("request", (request) => {
     if (request.url().includes("/api/auth/")) authRequests.push(request.url());
@@ -158,7 +158,12 @@ try {
     false,
     "Enter must activate the focused demo, not start the exercise",
   );
-  await page.clock.runFor(4000);
+  await page.clock.runFor(6000);
+  assert.equal(
+    await page.getByRole("button", { name: "Hear it once", exact: true }).isEnabled(),
+    true,
+    "The six-string demonstration ends before the next exercise can start",
+  );
   await page.getByRole("button", { name: "Continue without mic (unscored)", exact: true }).click();
   await page.clock.runFor(3500);
   await page.keyboard.press("6");
@@ -295,11 +300,32 @@ try {
     "The ukulele play phase must never score a button press as a strum",
   );
 
-  // Finish the unscored ukulele item without awarding progress so the instrument picker is available.
+  // Completing a visual item permits a check-in. Only the explicit check-in counts.
   await page.clock.runFor(31000);
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await page.getByRole("button", { name: "Skip this one", exact: true }).click();
+  const logAttempt = page.getByRole("button", { name: "I practised · Log without a score" });
+  await logAttempt.waitFor();
+  assert.equal(await page.getByText("0 / 3 this week", { exact: true }).count(), 1);
+  await logAttempt.click();
+  await page.getByText(/Unscored practice logged/).waitFor();
+  await page.getByText("1 / 3 this week", { exact: true }).waitFor();
   await page.getByRole("link", { name: "Back to today", exact: true }).click();
+  await page.getByText(/You’ve practised today/).waitFor();
+  await page.getByRole("link", { name: "Progress", exact: true }).click();
+  await page.getByRole("heading", { name: "Your progress" }).waitFor();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const practiceLog = page.getByRole("table", { name: "Recent Ukulele sessions" });
+  await practiceLog.getByRole("rowheader", { name: /^Loop practice/ }).waitFor();
+  await practiceLog.getByText("Unscored", { exact: true }).waitFor();
+  const state = await page.evaluate(() => JSON.parse(localStorage.getItem("sparksuite.v2")).apps.ukulele);
+  assert.equal(state.xp, 0);
+  assert.equal(state.streak, 0);
+  assert.deepEqual(state.dailyComplete, {});
+  assert.deepEqual(state.history, []);
+  assert.deepEqual(state.mastery, {});
+  await page.getByRole("link", { name: "Studio", exact: true }).click();
+  await page.getByText("Loop practice · Self-reported", { exact: true }).waitFor();
 
   // The same physical-input gate must be present for every other instrument.
   const otherInstruments = [
@@ -338,7 +364,8 @@ try {
           "completed exercise recovery",
           "instrument switching",
           "direct practice reload",
-          "unscored fallback does not award session history",
+          "unconfirmed visual playback does not award session history",
+          "confirmed visual practice survives reload and counts once without a score, XP or mastery",
           "ukulele acoustic-input gating and denied-microphone fallback",
           "microphone-first input for piano, guitar, bass, mandolin, banjo, violin, lap steel, drums, and vocals",
         ],

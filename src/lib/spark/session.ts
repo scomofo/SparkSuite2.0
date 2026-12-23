@@ -11,6 +11,8 @@ export type LiveSession = {
   itemHits: number;
   itemMisses: number;
   results: ItemResult[];
+  /** Completed visual play-throughs awaiting an explicit reflection. */
+  visualAttempts?: number;
   startedAt: number;
   currentCombo: number;
   peakCombo: number;
@@ -72,11 +74,12 @@ export function completeItem(session: LiveSession): LiveSession {
 }
 
 /** Advance without a zero-accuracy result. Stuck is not failure. */
-export function skipItem(session: LiveSession): LiveSession {
+export function skipItem(session: LiveSession, reason?: "visual"): LiveSession {
   const item = currentItem(session);
   if (!item) return session;
   return {
     ...session,
+    ...(reason === "visual" ? { visualAttempts: (session.visualAttempts ?? 0) + 1 } : {}),
     index: session.index + 1,
     itemHits: 0,
     itemMisses: 0,
@@ -95,16 +98,23 @@ export function closeSession(
 ): { progress: ProgressState; result: SessionResult } {
   let s = session;
   if (currentItem(s) && s.itemHits + s.itemMisses > 0) s = completeItem(s);
-  const acc = s.results.length === 0 ? 0 : s.results.reduce((n, r) => n + r.accuracy, 0) / s.results.length;
+  // A timer reaching the bar line doesn't establish that the mic heard a
+  // performance. Keep those attempts out of the grade and the completion bonus.
+  const items = s.results.filter((item) => item.hits > 0);
+  const noHitAttempts = s.results.length - items.length;
+  const fullLoop = items.length > 0 && items.length === s.plan.items.length;
+  const acc = items.length === 0 ? 0 : items.reduce((n, r) => n + r.accuracy, 0) / items.length;
   const prevLevel = progress.level;
   const prevMarks = progress.marks;
   const result: SessionResult = {
     date: localDayKey(),
     accuracy: acc,
-    stars: Math.round(s.results.reduce((n, r) => n + r.stars, 0) / Math.max(1, s.results.length)),
-    xp: s.results.reduce((n, r) => n + r.xp, 0) + (s.results.length > 0 && s.results.length === s.plan.items.length ? 80 : 0),
-    items: s.results,
-    peakCombo: s.peakCombo,
+    stars: Math.round(items.reduce((n, r) => n + r.stars, 0) / Math.max(1, items.length)),
+    xp: items.reduce((n, r) => n + r.xp, 0) + (fullLoop ? 80 : 0),
+    items,
+    ...(noHitAttempts ? { noHitAttempts } : {}),
+    ...(s.visualAttempts ? { visualAttempts: s.visualAttempts } : {}),
+    peakCombo: Math.min(s.peakCombo, items.reduce((n, r) => n + r.hits, 0)),
     prevLevel,
   };
   const next = finalizeSession(progress, result, instrument);

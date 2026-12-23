@@ -5,13 +5,14 @@ import { SharedPhrase } from "@/components/shared-phrase";
 import { AppShell } from "@/components/app-shell";
 import { CoachLink } from "@/components/coach-link";
 import { MilestoneCard } from "@/components/milestone-card";
+import { GuitarPhrase } from "@/components/guitar-phrase";
 import { LessonDemo } from "@/components/lesson-demo";
 import { LessonHelp } from "@/components/lesson-help";
 import { Button } from "@/components/ui/button";
 import { LEARNING_LEVELS, lessonCheck, learningLesson } from "@/lib/spark/curriculum";
 import { lessonVoice } from "@/lib/spark/curriculum-voice";
 import { INSTRUMENTS, instrumentById, type InstrumentId } from "@/lib/spark/instruments";
-import { learningPace, learningSummary } from "@/lib/spark/learning";
+import { isDueReview, learningPace, learningSummary } from "@/lib/spark/learning";
 import { labSearchFor } from "@/lib/spark/labs";
 import { lessonExercise } from "@/lib/spark/lesson-practice";
 import { sideQuestsFor } from "@/lib/spark/side-quests";
@@ -65,23 +66,25 @@ function LearnPage() {
   function nextStep() {
     if (!lesson) return;
     advance(lesson.id);
-    if (pace === "step") setPaused(true);
+    // Keep the invitation to play connected to the actual guitar exercise.
+    if (pace === "step" && !(step === 0 && instrument === "guitar")) setPaused(true);
   }
   function showPath() {
     setSelected(null);
     setPaused(false);
   }
   const prerequisite = lesson?.prerequisite ? learningLesson(lesson.prerequisite) : undefined;
+  const firstPhrase = lesson?.id === "guitar-first-sound";
   const exercise = lessonExercise(lesson?.id);
   const voice = lesson ? lessonVoice(lesson) : undefined;
 
   return (
     <AppShell wide>
       <div className="mx-auto max-w-3xl px-5 pt-8 md:px-8">
-        <header className="flex flex-wrap items-start justify-between gap-5">
+        <header className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 max-w-full">
             <p className="studio-label">Learn / Make music at your pace</p>
-            <h1 className="mt-2 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
+            <h1 className="mt-2 font-display text-2xl font-semibold tracking-tight sm:text-4xl">
               {inst.name} learning
             </h1>
           </div>
@@ -109,7 +112,11 @@ function LearnPage() {
           </p>
         ) : (
           <>
-            {saving ? <p role="status" className="mt-5 text-sm text-muted">Saving your learning progress…</p> : null}
+            {saving ? (
+              <p role="status" className="mt-5 text-sm text-muted">
+                Saving your learning progress…
+              </p>
+            ) : null}
             {!storageOk ? (
               <p
                 role="status"
@@ -128,10 +135,10 @@ function LearnPage() {
                 <section
                   key={lesson.id}
                   aria-label="Current lesson"
-                  className="mt-4 rounded-xl border border-border bg-surface p-5 sm:p-8"
+                  className="mt-2 rounded-xl border border-border bg-surface p-4 sm:p-8"
                 >
                   {step < 3 ? (
-                    <ol aria-label="Lesson steps" className="mb-6 flex gap-3 text-xs sm:gap-6">
+                    <ol aria-label="Lesson steps" className="mb-4 flex gap-3 text-xs sm:gap-6">
                       {STEPS.map((name, index) => (
                         <li
                           key={name}
@@ -235,14 +242,19 @@ function LearnPage() {
                       <p className="mt-3 font-medium text-ember">{lesson.outcome}</p>
                       {step === 0 ? (
                         <>
-                          <p className="mt-5 text-sm leading-relaxed text-muted">
-                            {storageOk
-                              ? "One idea, one attempt. Your place is saved; stopping here is fine."
-                              : "One idea, one attempt. Keep this tab open to keep your place."}
-                          </p>
+                          {firstPhrase && <GuitarPhrase />}
+                          {firstPhrase && (
+                            <Button className="mt-3 w-full" size="lg" onClick={nextStep}>
+                              Let me try it <ArrowRight className="size-4" aria-hidden="true" />
+                            </Button>
+                          )}
                           <p className="mt-4 leading-relaxed text-muted">{lesson.explanation}</p>
                           {lesson.id === "mandolin-gdae" ? (
-                            <Link to="/tuner" search={{ instrument: "mandolin" }} className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-accent underline-offset-4 hover:underline">
+                            <Link
+                              to="/tuner"
+                              search={{ instrument: "mandolin" }}
+                              className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-accent underline-offset-4 hover:underline"
+                            >
                               Tune the four pairs before you play
                             </Link>
                           ) : null}
@@ -252,20 +264,27 @@ function LearnPage() {
                             </summary>
                             <p className="leading-relaxed">{voice?.whyItMatters}</p>
                           </details>
-                          <div className="mt-5 rounded-lg bg-raised p-4">
-                            <p className="studio-label">Hear it in context</p>
-                            <p className="mt-2 text-sm leading-relaxed">{lesson.example}</p>
-                            <p className="mt-3 text-sm leading-relaxed text-ember">
-                              {voice?.listenFor}
-                            </p>
-                            {lesson.demo ? (
-                              <LessonDemo
-                                key={lesson.id}
-                                demo={lesson.demo}
-                                instrument={lesson.instrument}
-                              />
-                            ) : null}
-                          </div>
+                          {!firstPhrase && (
+                            <>
+                              <div className="mt-5 rounded-lg bg-raised p-4">
+                                <p className="studio-label">Hear it in context</p>
+                                <p className="mt-2 text-sm leading-relaxed">{lesson.example}</p>
+                                <p className="mt-3 text-sm leading-relaxed text-ember">
+                                  {voice?.listenFor}
+                                </p>
+                                {lesson.demo ? (
+                                  <LessonDemo
+                                    key={lesson.id}
+                                    demo={lesson.demo}
+                                    instrument={lesson.instrument}
+                                  />
+                                ) : null}
+                              </div>
+                              <Button className="mt-5 w-full" size="lg" onClick={nextStep}>
+                                Let me try it <ArrowRight className="size-4" aria-hidden="true" />
+                              </Button>
+                            </>
+                          )}
                           {prerequisite && !data.records[prerequisite.id]?.completedOn ? (
                             <p className="mt-4 text-sm leading-relaxed text-muted">
                               Builds on{" "}
@@ -291,42 +310,9 @@ function LearnPage() {
                               into smaller equal parts.
                             </p>
                           </details>
-                          <Button className="mt-6 w-full" size="lg" onClick={nextStep}>
-                            Let me try it
-                            <ArrowRight className="size-4" aria-hidden="true" />
-                          </Button>
                         </>
                       ) : step === 1 ? (
                         <>
-                          <p className="mt-4 text-sm leading-relaxed text-muted">
-                            Start slower than your ambition. You are looking for one moment that
-                            feels or sounds more settled than the last attempt—not a flawless take.
-                          </p>
-                          <aside
-                            aria-label="Listening focus"
-                            className="mt-5 rounded-lg bg-raised p-4"
-                          >
-                            <p className="studio-label">Listen for one thing</p>
-                            <p className="mt-2 text-sm leading-relaxed">{voice?.listenFor}</p>
-                          </aside>
-                          <LessonHelp key={`${lesson.id}-practice`} lesson={lesson} />
-                          <ol className="mt-5 space-y-4">
-                            {lesson.practice.map((instruction, index) => (
-                              <li key={instruction} className="flex gap-3 leading-relaxed">
-                                <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-raised text-sm text-ember">
-                                  {index + 1}
-                                </span>
-                                <span>{instruction}</span>
-                              </li>
-                            ))}
-                          </ol>
-                          <p className="mt-5 rounded-lg bg-raised p-4 text-sm leading-relaxed">
-                            {voice?.permission}
-                          </p>
-                          <div className="mt-5 rounded-lg border border-border p-4">
-                            <p className="studio-label">After you play</p>
-                            <p className="mt-2 text-sm leading-relaxed">{voice?.reflection}</p>
-                          </div>
                           {exercise ? (
                             <div className="mt-5 rounded-lg border border-ember/40 p-4">
                               <p className="font-medium">{exercise.title}</p>
@@ -357,17 +343,6 @@ function LearnPage() {
                               </p>
                             </div>
                           ) : null}
-                          <details className="mt-4 text-sm text-muted">
-                            <summary className="min-h-11 cursor-pointer">
-                              Optional: try it with less guidance
-                            </summary>
-                            <p className="leading-relaxed">
-                              After one guided attempt, repeat just one bar with the reference
-                              stopped. Keep the same notes and pulse. Notice one thing you can now
-                              remember, or listen again and describe it instead. Stop there; a
-                              longer performance is optional.
-                            </p>
-                          </details>
                           {exercise?.project ? (
                             <p className="mt-4 text-xs leading-relaxed text-muted">
                               Finish Build, Choose, and Refine in the guided project to open the
@@ -390,6 +365,42 @@ function LearnPage() {
                               </p>
                             </>
                           )}
+                          <aside
+                            aria-label="Listening focus"
+                            className="mt-5 rounded-lg bg-raised p-4"
+                          >
+                            <p className="studio-label">Listen for one thing</p>
+                            <p className="mt-2 text-sm leading-relaxed">{voice?.listenFor}</p>
+                          </aside>
+                          <LessonHelp key={`${lesson.id}-practice`} lesson={lesson} />
+                          <ol className="mt-5 space-y-4">
+                            {lesson.practice.map((instruction, index) => (
+                              <li key={instruction} className="flex gap-3 leading-relaxed">
+                                <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-raised text-sm text-ember">
+                                  {index + 1}
+                                </span>
+                                <span>{instruction}</span>
+                              </li>
+                            ))}
+                          </ol>
+                          <p className="mt-5 rounded-lg bg-raised p-4 text-sm leading-relaxed">
+                            {voice?.permission}
+                          </p>
+                          <div className="mt-5 rounded-lg border border-border p-4">
+                            <p className="studio-label">After you play</p>
+                            <p className="mt-2 text-sm leading-relaxed">{voice?.reflection}</p>
+                          </div>
+                          <details className="mt-4 text-sm text-muted">
+                            <summary className="min-h-11 cursor-pointer">
+                              Optional: try it with less guidance
+                            </summary>
+                            <p className="leading-relaxed">
+                              After one guided attempt, repeat just one bar with the reference
+                              stopped. Keep the same notes and pulse. Notice one thing you can now
+                              remember, or listen again and describe it instead. Stop there; a
+                              longer performance is optional.
+                            </p>
+                          </details>
                         </>
                       ) : (
                         <>
@@ -450,7 +461,7 @@ function LearnPage() {
                                     ? "Useful correction. Carry that clue into your next attempt."
                                     : record.assisted
                                       ? "You used the example to work it out. That counts as supported practice."
-                                      : record.completedOn
+                                      : isDueReview(record, day)
                                         ? "Recalled independently. Carry this idea into the next play-through."
                                         : "You identified the idea. Try noticing it in your next play-through."}
                                 </p>
@@ -573,6 +584,14 @@ function LearnPage() {
                         ? "Review this idea"
                         : "Start learning"}
                   </Button>
+                  {summary.reason === "new" && summary.due.length > 0 && (
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted">
+                      <span>Also due · {summary.due[0].title}</span>
+                      <Button variant="secondary" onClick={() => open(summary.due[0].id)}>
+                        Review this idea
+                      </Button>
+                    </div>
+                  )}
                   {summary.reason === "review" && summary.next ? (
                     <Button
                       variant="ghost"
@@ -637,7 +656,7 @@ function LearnPage() {
                               const saved = data.records[item.id];
                               const inProgress = saved && saved.step < 3;
                               const due =
-                                saved?.completedOn && saved.reviewOn && saved.reviewOn <= day;
+                                saved && isDueReview(saved, day);
                               const status = inProgress
                                 ? `${saved.completedOn ? "Review in progress" : "In progress"} · ${STEPS[saved.step]}`
                                 : due

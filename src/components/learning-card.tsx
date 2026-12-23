@@ -1,6 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { BookOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { GuitarPhrase } from "@/components/guitar-phrase";
+import { GUIDE_NAMES, guitarPart, milestoneReady } from "@/lib/spark/milestones";
 import { CoachLink } from "@/components/coach-link";
 import { nextLearningAction } from "@/lib/spark/next-learning-action";
 import { timePlan } from "@/lib/spark/learning-profile";
@@ -24,6 +26,20 @@ export function LearningCard() {
   const record = next.kind === "lesson" ? data.records[next.lesson.id] : undefined;
   const resumePractice = next.reason === "resume" && record?.step === 1 && record.practice;
   const activeExercise = next.kind === "lesson" ? lessonExercise(next.lesson.id) : undefined;
+  const piece = data.milestones[instrument];
+  const firstPhrase =
+    next.kind === "lesson" &&
+    next.lesson.id === "guitar-first-sound" &&
+    (!record || record.step === 0);
+  const { due, active } = next.summary;
+  const review = !active && due[0] && next.reason !== "review" ? due[0] : undefined;
+  const alternative = review ?? (next.reason === "review" ? next.summary.next : undefined);
+  const guitarReturn = instrument === "guitar" && next.kind === "milestone" && piece;
+  const showPiece =
+    next.kind === "lesson" &&
+    instrument === "guitar" &&
+    !active &&
+    (piece || next.summary.completed > 0);
   return (
     <section
       aria-label="Guided learning"
@@ -40,19 +56,44 @@ export function LearningCard() {
         </p>
       </div>
       <h2 className="mt-3 font-display text-xl font-semibold">
-        {showSetup
-          ? "Start where you are."
-          : next.kind === "milestone"
-            ? next.piece.title
-            : next.lesson.title}
+        {showSetup && firstPhrase
+          ? "Your first guitar melody"
+          : showSetup
+            ? "Start where you are."
+            : next.kind === "milestone"
+              ? next.piece.title
+              : next.lesson.title}
       </h2>
-      <p className="mt-2 text-sm leading-relaxed text-muted">
-        {showSetup
-          ? "Choose your instrument, experience, and time for one clear next step."
-          : next.kind === "milestone"
-            ? next.piece.goal
-            : next.lesson.outcome}
-      </p>
+      {firstPhrase ? (
+        <GuitarPhrase />
+      ) : guitarReturn ? (
+        <div className="mt-3">
+          <p className="text-sm font-medium text-ember">
+            {guitarPart(guitarReturn.scope)} · {guitarReturn.bpm} BPM ·{" "}
+            {GUIDE_NAMES[guitarReturn.guide]}
+          </p>
+          <p className="mt-2 text-sm leading-relaxed text-muted">
+            {guitarReturn.phase === "reflect"
+              ? "You tried the full piece. Choose what to remember for next time."
+              : guitarReturn.scope === "first"
+                ? "Let Em ring. Count all four beats before you stop."
+                : guitarReturn.variation
+                  ? "Add the second strum on beat 3. Move to G on the next 1."
+                  : "Move your fingers on 3 and 4. Can you land on G on the next 1?"}
+          </p>
+          {guitarReturn.note && (
+            <p className="mt-2 break-words text-sm">Your note · {guitarReturn.note}</p>
+          )}
+        </div>
+      ) : (
+        <p className="mt-2 text-sm leading-relaxed text-muted">
+          {showSetup
+            ? "Choose your instrument, experience, and time for one clear next step."
+            : next.kind === "milestone"
+              ? next.piece.goal
+              : next.lesson.outcome}
+        </p>
+      )}
       {showSetup ? (
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <Button asChild className="h-auto min-h-11 whitespace-normal py-3">
@@ -105,6 +146,43 @@ export function LearningCard() {
               <span aria-hidden="true">→</span>
             </Link>
           )}
+          {showPiece && (
+            <div className="mt-3 border-t border-border pt-3">
+              <p className="text-sm font-medium">
+                {piece?.saved
+                  ? "Your version"
+                  : milestoneReady(data, instrument)
+                    ? "Ready for your first piece"
+                    : "Hear where this leads"}
+                {" · "}Em → G → Em → Em
+              </p>
+              {piece?.saved && (
+                <p className="mt-1 break-words text-sm text-muted">
+                  {piece.saved.bpm} BPM · {GUIDE_NAMES[piece.saved.guide]} ·{" "}
+                  {piece.saved.variation ? "A second strum" : "Original"}
+                  {piece.saved.note && <> · {piece.saved.note}</>}
+                </p>
+              )}
+              <Link
+                to="/milestone"
+                search={{ instrument }}
+                className="inline-flex min-h-11 items-center text-sm font-medium text-ember"
+              >
+                {piece?.saved ? "Return to my arrangement" : "Explore the first piece"}
+              </Link>
+            </div>
+          )}
+          {alternative ? (
+            <div className="mt-2">
+              <Link
+                to="/learn"
+                onClick={() => begin(alternative.id)}
+                className="inline-flex min-h-11 items-center text-sm text-ember"
+              >
+                {review ? "Short review" : "Try something new"} · {alternative.title}
+              </Link>
+            </div>
+          ) : null}
           <div>
             <Link
               to="/start"

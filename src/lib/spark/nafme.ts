@@ -1,4 +1,4 @@
-import type { ExerciseType, Lesson, NafmeProcess, PlanItem } from "./types.ts";
+import type { ExerciseType, Lesson, ListenPrompt, NafmeProcess, PlanItem } from "./types.ts";
 
 /**
  * WHAT the artistic process asks — never owns the 10-minute loop.
@@ -67,15 +67,26 @@ export function processLabel(item: Pick<PlanItem, "process" | "type">) {
   return null;
 }
 
-export function rhythmRead(pattern: string) {
+export function rhythmRead(pattern: string, meter = 4) {
   const raw = pattern.replace(/-/g, ".");
   const cells = [...raw].map((ch) => {
     if (ch === "D") return "↓";
     if (ch === "U") return "↑";
     return "·";
   });
-  if (cells.length <= 1) return ["↓", "↓", "↓", "↓"];
+  if (cells.length === 1) return [cells[0], ...Array<string>(meter - 1).fill("·")];
   return cells;
+}
+
+/** Keep A and B stable on reload. Over four days each comparison has
+ * both same pairs and both orders of the different pair. */
+export function dailyListenPrompt(prompt: ListenPrompt, date: string, lessonId: string): ListenPrompt {
+  const day = Math.floor(Date.parse(date) / 86_400_000);
+  const offset = [...lessonId].reduce((sum, letter) => sum + letter.charCodeAt(0), 0);
+  const variant = (day + offset) % 4;
+  const a = variant < 2 ? prompt.a : prompt.b;
+  const b = variant === 0 || variant === 3 ? prompt.a : prompt.b;
+  return { ...prompt, a, b, answer: a === b ? "same" : "different" };
 }
 
 export function analysisFor(chords: string[], explicit?: string[]) {
@@ -118,7 +129,7 @@ export function nextUnlockedProcess(lessons: Lesson[], mastery: Record<string, n
 
 export function processPromise(title: string, process: NafmeProcess | undefined, minutes: number) {
   const verb = process === "create" ? "Make" : process === "respond" ? "Listen" : "Play";
-  return `Today: ${title}. ${verb}. ${minutes} minutes.`;
+  return `${verb} · ${title} · about ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
 /** Pr5 — teacher criteria after the pass. Never a quiz. */

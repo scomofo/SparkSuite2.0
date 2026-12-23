@@ -62,6 +62,8 @@ try {
   await page.getByRole("button", { name: "Play reference", exact: true }).click();
   await page.getByRole("button", { name: "Stop reference", exact: true }).click();
   await page.getByRole("button", { name: "Let me try it", exact: true }).click();
+  await page.getByRole("link", { name: "Open guided exercise", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Save and stop", exact: true }).click();
   await page.getByRole("heading", { name: "That step counts.", exact: true }).waitFor();
   await page.getByRole("link", { name: "Done for now", exact: true }).click();
   await page.getByRole("link", { name: "Resume learning", exact: true }).click();

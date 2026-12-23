@@ -10,6 +10,8 @@ export type NoteEvent = {
   t: number;
   kind: "down" | "up" | "pluck";
   string?: number;
+  /** A combined kit strike can be recognised as either of its pads. */
+  pads?: number[];
   chord?: string;
   bar: number;
   beat: number;
@@ -91,12 +93,12 @@ export function buildTimeline(item: PlanItem): NoteEvent[] {
     const n = Math.max(1, item.stringCount ?? 6);
     for (let bar = 0; bar < item.bars; bar++) {
       for (let beat = 0; beat < bpb; beat++) {
-        // The ukulele introductory drill teaches G–C–E–A (index 0 to 3).
-        // Other instruments retain their established low-to-high pattern.
+        // String arrays are already in playing order, from low E to high e
+        // on guitar and G–C–E–A on high-G ukulele. E-string pulse stays on E.
         const stepIndex = (bar * bpb + beat) % n;
-        const string = item.lessonId === "lesson_uke_open_01"
-          ? stepIndex
-          : n - 1 - stepIndex;
+        const string = item.lessonId === "lesson_bass_e_pulse_01" ? 0
+          : item.lessonId === "lesson_guitar_orientation_01" ? n - 1 - stepIndex
+          : stepIndex;
         events.push({
           t: (bar * bpb + beat) * beatSec,
           kind: "pluck",
@@ -116,16 +118,45 @@ export function buildTimeline(item: PlanItem): NoteEvent[] {
       const step = steps[i];
       if (step === "rest") continue;
       const beat = (i / subdiv) * bpb;
+      const root = item.lessonId.startsWith("lesson_bass_") && chord ? bassRootMidi(chord) : undefined;
       events.push({
         t: bar * bpb * beatSec + i * ((bpb * beatSec) / subdiv),
         kind: step === "up" ? "up" : "down",
         chord,
+        ...(root !== undefined ? { notes: [root] } : {}),
         bar,
         beat,
       });
     }
   }
   return events;
+}
+
+/** Roots used in the daily bass charts, starting at the open low E. */
+export function bassRootMidi(chord: string): number | undefined {
+  const roots: Record<string, number> = { E: 28, Em: 28, G: 31, A: 33, Am: 33, C: 36, D: 38 };
+  return roots[chord];
+}
+
+/** Audition one whole open-string cycle or the two bars across the first
+ * Night Bus change, using the same timestamps as the exercise. */
+export function demoExcerpt(item: PlanItem) {
+  const notes = buildTimeline(item);
+  const meter = beatsPerBarOf(item);
+  const beat = 60 / item.bpm;
+  const change = item.lessonId === "lesson_guitar_song_first_two_chord_01"
+    ? notes.find((note) => note.chord !== notes[0]?.chord)
+    : undefined;
+  const startBar = change ? change.bar - 1 : 0;
+  const beats = change ? meter * 2 :
+    isPluckDrill(item) && item.lessonId.startsWith("lesson_guitar_") ? (item.stringCount ?? 6) : meter;
+  const start = startBar * meter * beat;
+  return {
+    beats,
+    notes: notes
+      .filter((n) => n.t >= start - 0.001 && n.t < start + beat * beats - 0.001)
+      .map((n) => ({ ...n, t: n.t - start })),
+  };
 }
 
 function drumTimeline(item: PlanItem): NoteEvent[] {
@@ -150,8 +181,10 @@ function drumTimeline(item: PlanItem): NoteEvent[] {
         pad = beat === 0 ? 0 : null;
       } else if (id.includes("backbeat") && !four) {
         pad = beat % 2 === 0 ? 0 : 1;
-      } else if (four) {
-        pad = beat === 1 || beat === 3 ? 1 : 0;
+      } else if (four && (beat === 1 || beat === 3)) {
+        // Four on the floor keeps the kick under the snare on 2 and 4.
+        events.push({ t: (bar * bpb + beat) * beatSec, kind: "pluck", string: 0, bar, beat });
+        pad = 1;
       }
       if (pad == null) continue;
       events.push({
@@ -164,6 +197,21 @@ function drumTimeline(item: PlanItem): NoteEvent[] {
     }
   }
   return events;
+}
+
+/** Keep the full arrangement for the demo. At the microphone a combined
+ * strike produces one transient, so it must have just one timing verdict. */
+export function groupDrumStrikes(events: NoteEvent[]): NoteEvent[] {
+  const grouped: NoteEvent[] = [];
+  for (const note of events) {
+    const previous = grouped.at(-1);
+    if (previous && previous.t === note.t && previous.string !== undefined && note.string !== undefined) {
+      previous.pads = [...(previous.pads ?? [previous.string]), note.string];
+    } else {
+      grouped.push({ ...note });
+    }
+  }
+  return grouped;
 }
 
 /**
@@ -224,10 +272,27 @@ function keyWarmup(item: PlanItem): NoteEvent[] {
 
 export function judgeHit(deltaMs: number, windowMs = 220): HitJudge {
   const abs = Math.abs(deltaMs);
+  if (abs > windowMs) return "miss";
   if (abs <= JUDGE_WINDOWS.perfect) return "perfect";
   if (abs <= JUDGE_WINDOWS.good) return "good";
-  if (abs <= Math.min(JUDGE_WINDOWS.ok, windowMs)) return "ok";
-  return "miss";
+  return "ok";
+}
+
+/** Only the sustain judge can award a held cue, even if the onset detector
+ * reports a new pitch just outside the tracker's sampling window. */
+export function pendingOnsets(notes: NoteEvent[], consumed: Set<number>) {
+  return notes.filter((note, index) => !note.holdBeats && !consumed.has(index));
+}
+
+export function matchesDetectedNote(targets: number[], midi: number): boolean {
+  return targets.some((target) => target === midi || (targets.length > 1 && Math.abs(target - midi) === 12));
+}
+
+export function cueExpirySec(note: NoteEvent, bpm: number, windowMs: number, graceSec = 0) {
+  // Holds already include their entire duration. Settle them at the bar
+  // line so a failed final hold is counted before the exercise closes.
+  if (note.holdBeats) return note.t + note.holdBeats * 60 / bpm;
+  return note.t + windowMs / 1000 + graceSec;
 }
 
 export function consumeHit(notes: NoteEvent[], now: number, windowMs = 220) {

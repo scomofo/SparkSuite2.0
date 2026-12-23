@@ -14,7 +14,7 @@ import {
   UKE_CHORDS,
   type InstrumentId,
 } from "@/lib/spark/instruments";
-import { beatsPerBarOf, buildTimeline, consumeHit, countInBeats, isPluckDrill, patternEndSec, summarizeItem, type NoteEvent } from "@/lib/spark/practice";
+import { bassRootMidi, beatsPerBarOf, buildTimeline, consumeHit, countInBeats, cueExpirySec, demoExcerpt, groupDrumStrikes, isPluckDrill, matchesDetectedNote, patternEndSec, pendingOnsets, summarizeItem, type NoteEvent } from "@/lib/spark/practice";
 import { AUTO_ADVANCE_MS, itemCloseCopy } from "@/lib/spark/psychology";
 import { coachCue, howYouPlay, patternInWords, successLine } from "@/lib/spark/udl";
 import { chordsFromCreatePick, refineLine, whyThisPiece } from "@/lib/spark/nafme";
@@ -92,7 +92,7 @@ function acousticInstrumentLabel(instrument: InstrumentId, name: string) {
 function acousticInputDescription(instrument: InstrumentId, name: string, mode: AcousticInputMode) {
   const label = instrument === "ukulele" ? "high-G (GCEA) ukulele" : acousticInstrumentLabel(instrument, name);
   if (instrument === "vocals") {
-    return "Sing or hum the target pitch on the cue. Held notes are checked at each beat.";
+    return "Sing or hum the target pitch on the cue. Keep a held note steady through its final beat.";
   }
   if (mode === "strum" && instrument === "piano") {
     return "Play the chord on your real piano. Timing and sounding notes are checked when the microphone can separate them clearly.";
@@ -104,7 +104,7 @@ function acousticInputDescription(instrument: InstrumentId, name: string, mode: 
     return `Strum your real ${label} on the cue. The mic checks timing and chord-note coverage, and grades down/up direction only when the signal is clear. It cannot see finger placement.`;
   }
   if (mode === "percussion") {
-    return "Play your real drum kit on the cue. The mic classifies kick, snare, hi-hat/cymbal, or tom when confidence is high; ambiguous hits are not guessed.";
+    return "Play the highlighted pads together. The mic checks one attack per cue. It can recognize a kick, snare, hat or tom but cannot confirm each part of a combined hit.";
   }
   if (mode === "attack") {
     return "Play each ringing stroke or muted chop on the cue. Attack timing is scored; muted-chop quality and exact voicing are not graded yet.";
@@ -150,7 +150,11 @@ function playInstrumentChord(instrument: InstrumentId, chordId: string, inst = i
     pianoHold(string >= 0 ? inst.openFreq[string] : midiToFreq(62), 2);
     return;
   }
-  if (instrument === "piano" || instrument === "vocals") {
+  if (instrument === "vocals") {
+    pianoTone(midiToFreq(PIANO_VOICINGS[chordId]?.[0] ?? 60));
+    return;
+  }
+  if (instrument === "piano") {
     const midi = PIANO_VOICINGS[chordId];
     if (midi) pianoChord(midi.map(midiToFreq));
     else pianoTone(midiToFreq(60));
@@ -173,9 +177,7 @@ function playInstrumentChord(instrument: InstrumentId, chordId: string, inst = i
     return;
   }
   if (instrument === "bass") {
-    const root: Record<string, number> = { Em: 0, G: 3, C: 8, D: 10, A: 5, Am: 5, E: 0 };
-    const fret = root[chordId] ?? 0;
-    bassTone(inst.openFreq[0] * Math.pow(2, fret / 12));
+    bassTone(midiToFreq(bassRootMidi(chordId) ?? 28));
     return;
   }
   const c = CHORDS[chordId];
@@ -228,11 +230,13 @@ export function SessionPlayer() {
   const [beatN, setBeatN] = useState(1);
   const [activeString, setActiveString] = useState<number | null>(null);
   const [expectedString, setExpectedString] = useState<number | null>(null);
+  const [expectedPads, setExpectedPads] = useState<number[] | null>(null);
   const [liveChord, setLiveChord] = useState(item?.chords[0] ?? "");
   const [itemSummary, setItemSummary] = useState<ItemResult | null>(null);
   const [modeling, setModeling] = useState(false);
   const [createPick, setCreatePick] = useState<string | null>(null);
   const [listenPick, setListenPick] = useState<"same" | "different" | null>(null);
+  const [heard, setHeard] = useState({ a: false, b: false });
   const [micStatus, setMicStatus] = useState<"off" | "starting" | "listening" | "blocked">("off");
   const [micLevel, setMicLevel] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
@@ -278,6 +282,7 @@ export function SessionPlayer() {
   const micOpenFreqRef = useRef(inst.openFreq);
   const micRequiresOpenStringRef = useRef(Boolean(item && micSurface === "strings" && isPluckDrill(item)));
   const micItemIdRef = useRef(item?.id ?? "");
+  const micPassRef = useRef(0);
   const micWindowMsRef = useRef(item?.windowMs ?? 230);
   const micBpmRef = useRef(item?.bpm ?? 60);
   const holdJudgesRef = useRef(new Map<number, VocalHoldJudge>());
@@ -328,6 +333,7 @@ export function SessionPlayer() {
     setMicFeedback(null);
     setMicDetectedEvents(0);
     setExpectedString(null);
+    setExpectedPads(null);
     setActiveString(null);
     setLastDetectedPitch(null);
     setLiveChord(item?.chords[0] ?? "");
@@ -335,6 +341,7 @@ export function SessionPlayer() {
     if (!keepChoices) {
       setCreatePick(null);
       setListenPick(null);
+      setHeard({ a: false, b: false });
     }
     setVisualOnly(false);
     visualOnlyRef.current = false;
@@ -369,7 +376,9 @@ export function SessionPlayer() {
     if (!effectiveItem) return;
     if (requiresMicInput && micStatus !== "listening" && !visualOnlyRef.current) return;
     unlockAudio();
-    notesRef.current = buildTimeline(effectiveItem);
+    const events = buildTimeline(effectiveItem);
+    notesRef.current = effectiveItem.surface === "pads" ? groupDrumStrikes(events) : events;
+    micPassRef.current += 1;
     consumed.current = new Set();
     holdJudgesRef.current.clear();
     hitsRef.current = 0;
@@ -449,7 +458,7 @@ export function SessionPlayer() {
         if (!note || consumed.current.has(evidence.verifiedNoteIndex)) return;
         res = { hit: true, judge: "good", deltaMs: 0, note, index: evidence.verifiedNoteIndex };
       } else {
-        const pending = notesRef.current.filter((_, i) => !consumed.current.has(i));
+        const pending = pendingOnsets(notesRef.current, consumed.current);
         res = consumeHit(pending, t, item.windowMs ?? 230);
       }
 
@@ -464,12 +473,23 @@ export function SessionPlayer() {
       }
 
       if (!res.hit || !res.note) {
+        // A sustained voice can produce a fresh detected onset. It cannot
+        // produce another verdict while the hold judge is listening.
+        if (fromMic && instrument === "vocals" && notesRef.current.some((n) =>
+          n.holdBeats && t >= n.t - 0.1 && t <= n.t + n.holdBeats * 60 / item.bpm,
+        )) return;
         if (fromMic) {
           setMicFeedback("I heard an attack, but it did not land near a cue. Try the next beat.");
         }
         onJudge("miss", !fromMic);
         return;
       }
+      const realIndex = notesRef.current.indexOf(res.note);
+      const rejectCue = (message: string) => {
+        consumed.current.add(realIndex);
+        if (fromMic) setMicFeedback(message);
+        onJudge("miss", !fromMic);
+      };
       // Judged cues (expectedMidi: bespoke vocals cues, violin's fingered
       // notes, lap steel's barred notes) are scored only from the mic's
       // unrounded pitch: within 20
@@ -493,11 +513,7 @@ export function SessionPlayer() {
           if (assessment.status === "match") {
             setMicFeedback("Expected chord pitches detected.");
           } else if (assessment.status === "mismatch") {
-            setMicFeedback("Chord check: I heard pitches outside the target chord. Check the shape and tuning.");
-            // Settle this cue once; otherwise its later expiry records the
-            // same wrong chord as a second miss.
-            consumed.current.add(notesRef.current.indexOf(res.note));
-            onJudge("miss", false);
+            rejectCue("Chord check: I heard pitches outside the target chord. Check the shape and tuning.");
             return;
           } else {
             setMicFeedback("Timing counted; the microphone could not hear all target chord pitches clearly enough to grade the chord.");
@@ -516,8 +532,7 @@ export function SessionPlayer() {
         evidence.direction.direction !== "unknown"
       ) {
         if (evidence.direction.direction !== expectedDirection) {
-          setMicFeedback(`Strum direction sounded like an ${evidence.direction.direction}stroke; the cue asked for an ${expectedDirection}stroke.`);
-          onJudge("miss", false);
+          rejectCue(`I heard a ${evidence.direction.direction}stroke. Try the next ${expectedDirection}stroke.`);
           return;
         }
         setMicFeedback((previous) => {
@@ -527,32 +542,28 @@ export function SessionPlayer() {
       }
       // Pluck/pad/key notes carry an expected string/pad/midi. Timing alone
       // is not enough — a wrong string, key, or pad is a miss.
-      if (res.note.string !== undefined && stringIndex !== res.note.string) {
+      if (res.note.string !== undefined && stringIndex !== res.note.string &&
+        !(stringIndex !== undefined && res.note.pads?.includes(stringIndex))) {
         const octaveFlexibleVoiceMatch =
           fromMic &&
           instrument === "vocals" &&
           detectedMidi !== undefined &&
           ((detectedMidi - res.note.string) % 12 + 12) % 12 === 0;
         if (!octaveFlexibleVoiceMatch) {
-          if (fromMic) setMicFeedback("I heard a sound, but it did not match the expected string or pad. Try the highlighted target.");
-          onJudge("miss", !fromMic);
+          rejectCue("I heard a different note or pad. Try the highlighted target.");
           return;
         }
       }
       if (fromMic && detectedMidi !== undefined && res.note.notes?.length) {
-        const pitchMatches = res.note.notes.some((expected) =>
-          Math.abs(expected - detectedMidi) <= 1 ||
-          (res.note!.notes!.length > 1 && Math.abs(Math.abs(expected - detectedMidi) - 12) <= 1),
-        );
-        if (!pitchMatches) {
-          setMicFeedback("I heard a note, but its pitch did not match the target. Try the highlighted note.");
-          onJudge("miss", false);
+        if (!matchesDetectedNote(res.note.notes, detectedMidi)) {
+          rejectCue("I heard a different pitch. Try the highlighted note.");
           return;
         }
       }
-      const realIndex = notesRef.current.indexOf(res.note);
       consumed.current.add(realIndex);
-      if (fromMic && kind === "pluck" && res.note.string !== undefined) setActiveString(res.note.string);
+      if (fromMic && kind === "pluck" && res.note.string !== undefined) {
+        setActiveString(res.note.pads ? stringIndex! : res.note.string);
+      }
       if (kind !== "pluck") {
         if (fromMic) {
           // Do not play a synthetic chord or hit sound back into the open mic.
@@ -655,6 +666,7 @@ export function SessionPlayer() {
     const spectrumData = new Float32Array(mic.analyser.frequencyBinCount);
     let activeMode = micModeRef.current;
     let activeItemId = micItemIdRef.current;
+    let activePass = micPassRef.current;
     let lastMeterUpdate = Number.NEGATIVE_INFINITY;
     let recognizedEvents = 0;
     setMicLevel(0);
@@ -674,7 +686,7 @@ export function SessionPlayer() {
       if (phaseRef.current === "play" && requiresMicInputRef.current && !visualOnlyRef.current) {
         const mode = micModeRef.current;
         const itemId = micItemIdRef.current;
-        if (mode !== activeMode || itemId !== activeItemId) {
+        if (mode !== activeMode || itemId !== activeItemId || activePass !== micPassRef.current) {
           strumDetector.reset();
           directionDetector.reset();
           pitchDetector.reset();
@@ -686,6 +698,7 @@ export function SessionPlayer() {
           attackDetector.reset();
           activeMode = mode;
           activeItemId = itemId;
+          activePass = micPassRef.current;
         }
         mic.analyser.getFloatFrequencyData(spectrumData);
 
@@ -757,7 +770,7 @@ export function SessionPlayer() {
             if (sample) {
               setLastDetectedPitch(`${sample.frequencyHz.toFixed(1)} Hz · MIDI ${sample.midi}`);
               const elapsed = (ts - startRef.current) / 1000;
-              const windowSec = Math.min(100, micWindowMsRef.current) / 1000;
+              const windowSec = micWindowMsRef.current / 1000;
               const upcoming = notesRef.current.find((note, i) =>
                 !consumed.current.has(i) && Math.abs(note.t - elapsed) <= windowSec,
               );
@@ -771,7 +784,7 @@ export function SessionPlayer() {
                     attemptRef.current?.("pluck", sample.midi, ts, sample.midi, { frequencyHz: sample.frequencyHz });
                   }
                 }
-              } else {
+              } else if (!notesRef.current.some((note) => note.expectedMidi !== undefined)) {
                 const onset = pitchDetector.process(
                   timeData,
                   mic.ctx.sampleRate,
@@ -861,6 +874,8 @@ export function SessionPlayer() {
         } else if (mode === "attack") {
           const onset = attackDetector.process(timeData, mic.ctx.sampleRate, ts);
           if (onset) {
+            recognizedEvents += 1;
+            setMicDetectedEvents(recognizedEvents);
             setLastDetectedPitch("Attack detected");
             attemptRef.current?.("strum", undefined, onset.onsetMs);
           }
@@ -912,39 +927,43 @@ export function SessionPlayer() {
   useEffect(() => {
     if (phase !== "play" || !item) return;
     const meter = beatsPerBarOf(item);
+    let nextCue = 0;
     const loop = (t: number) => {
       const elapsed = (t - startRef.current) / 1000;
       nowRef.current = elapsed;
       const beatLen = 60 / item.bpm;
       const beat = Math.floor(elapsed / beatLen);
-      if (beat !== lastBeat.current && beat >= 0) {
+      if (beat !== lastBeat.current && beat >= 0 && beat < item.bars * meter) {
         lastBeat.current = beat;
         click(beat % meter === 0);
         setBeatN((beat % meter) + 1);
-        const upcoming = notesRef.current.find((n, i) => !consumed.current.has(i) && n.t >= elapsed - 0.05);
-        setExpectedString(upcoming?.string ?? null);
         setActiveString(null);
-        if (upcoming?.chord) setLiveChord(upcoming.chord);
+      }
+      // Offbeats and combined kit strikes also need a visible target.
+      const cue = notesRef.current[nextCue];
+      if (cue && elapsed >= cue.t) {
+        while (notesRef.current[nextCue + 1]?.t <= elapsed) nextCue++;
+        const current = notesRef.current[nextCue++];
+        const key = item.surface === "keys" && current.notes?.length === 1 ? current.notes[0] : null;
+        setExpectedString(current.string ?? key);
+        setExpectedPads(current.pads ?? null);
+        if (current.chord) setLiveChord(current.chord);
       }
       if (!visualOnlyRef.current) {
         for (let i = 0; i < notesRef.current.length; i++) {
           if (consumed.current.has(i)) continue;
           const note = notesRef.current[i];
-          // Hold cues stay open for their full span (plus the usual hit
-          // window) — the hold judge settles them, not this clock.
-          const expiry = (note.holdBeats
-            ? note.t + note.holdBeats * beatLen + (item.windowMs ?? 230) / 1000
-            : note.t + (item.windowMs ?? 230) / 1000) + micJudgmentGrace;
+          const expiry = cueExpirySec(note, item.bpm, item.windowMs ?? 230, micJudgmentGrace);
           if (elapsed > expiry) {
             consumed.current.add(i);
-            onJudge("miss");
+            onJudge("miss", !requiresMicInputRef.current);
           }
         }
       }
       const last = notesRef.current[notesRef.current.length - 1];
       const end = Math.max(
-        hasInstrumentPattern(item) ? patternEndSec(item) : (last?.t ?? 0) + 0.8,
-        (last?.t ?? 0) + (item.windowMs ?? 230) / 1000 + micJudgmentGrace,
+        patternEndSec(item),
+        last ? cueExpirySec(last, item.bpm, item.windowMs ?? 230, micJudgmentGrace) : 0,
       );
       if (last && elapsed > end) {
         setItemSummary(summarizeItem(item, hitsRef.current, missesRef.current));
@@ -993,7 +1012,7 @@ export function SessionPlayer() {
 
   const goNext = useCallback(() => {
     if (!item || !advanceGuardRef.current.claim(item.id)) return;
-    if (visualOnlyRef.current) skipCurrent();
+    if (visualOnlyRef.current) skipCurrent("visual");
     else finishItem();
     const s = useSpark.getState().session;
     const nextItem = s ? currentItem(s) : null;
@@ -1035,11 +1054,13 @@ export function SessionPlayer() {
   const playModelEvent = useCallback(
     (note: NoteEvent) => {
       if (note.notes || note.muted) {
-        playMusicalEvent(note, item?.bpm ?? 60);
+        if (instrument === "bass" && note.notes?.length === 1) bassTone(midiToFreq(note.notes[0]));
+        else playMusicalEvent(note, item?.bpm ?? 60);
         if (note.chord) setLiveChord(note.chord);
         return;
       }
       if (note.kind === "pluck" && note.string !== undefined) {
+        setActiveString(note.string);
         if (instrument === "drums") drumHit(note.string);
         else if (instrument === "piano" || instrument === "vocals") pianoTone(midiToFreq(note.string));
         else if (instrument === "bass") bassTone(inst.openFreq[note.string] ?? 41.2);
@@ -1047,7 +1068,10 @@ export function SessionPlayer() {
         if (note.chord) setLiveChord(note.chord);
         return;
       }
-      if (note.chord) playInstrumentChord(instrument, note.chord, inst);
+      if (note.chord) {
+        setLiveChord(note.chord);
+        playInstrumentChord(instrument, note.chord, inst);
+      }
       else click(note.beat === 0);
     },
     [inst, instrument, item?.bpm],
@@ -1059,31 +1083,35 @@ export function SessionPlayer() {
     unlockAudio();
     for (const id of modelTimers.current) window.clearTimeout(id);
     modelTimers.current = [];
-    const notes = buildTimeline(src);
+    const { notes, beats } = demoExcerpt(src);
     const beat = 60 / src.bpm;
     const meter = beatsPerBarOf(src);
-    const windowSec = beat * meter;
     setModeling(true);
-    for (let b = 0; b < meter; b++) {
-      modelTimers.current.push(window.setTimeout(() => click(b === 0), b * beat * 1000));
+    for (let b = 0; b < beats; b++) {
+      modelTimers.current.push(window.setTimeout(() => click(b % meter === 0), b * beat * 1000));
     }
     for (const note of notes) {
-      if (note.t >= windowSec - 0.01) break;
       modelTimers.current.push(window.setTimeout(() => playModelEvent(note), note.t * 1000));
     }
-    modelTimers.current.push(window.setTimeout(() => setModeling(false), windowSec * 1000 + 160));
+    modelTimers.current.push(window.setTimeout(() => {
+      setModeling(false);
+      setActiveString(null);
+      setLiveChord(src.chords[0] ?? "");
+    }, beat * beats * 1000 + 160));
   }, [effectiveItem, item, modeling, playModelEvent]);
 
   const playListen = useCallback(
     (side: "a" | "b") => {
       if (!item?.listenPrompt) return;
       unlockAudio();
+      setHeard((current) => ({ ...current, [side]: true }));
       const token = item.listenPrompt[side];
       if (instrument === "drums") {
         for (const id of modelTimers.current) window.clearTimeout(id);
         modelTimers.current = [];
         const beat = 60 / item.bpm;
         const meter = beatsPerBarOf(item);
+        setModeling(true);
         for (let b = 0; b < meter; b++) {
           const pad = token === "backbeat" ? (b % 2 === 0 ? 0 : 1) : b === 0 ? 0 : -1;
           modelTimers.current.push(window.setTimeout(() => {
@@ -1091,6 +1119,7 @@ export function SessionPlayer() {
             if (pad >= 0) drumHit(pad);
           }, b * beat * 1000));
         }
+        modelTimers.current.push(window.setTimeout(() => setModeling(false), meter * beat * 1000));
         return;
       }
       playInstrumentChord(instrument, token, inst);
@@ -1099,10 +1128,10 @@ export function SessionPlayer() {
   );
 
   useEffect(() => {
-    if (phase !== "itemdone" || visualOnly) return;
+    if (phase !== "itemdone" || visualOnly || !itemSummary?.hits) return;
     const id = window.setTimeout(() => goNext(), AUTO_ADVANCE_MS);
     return () => window.clearTimeout(id);
-  }, [goNext, phase, visualOnly]);
+  }, [goNext, phase, visualOnly, itemSummary]);
 
   // Opt-in MIDI kit (drums sessions): a hit sounds the pad and flashes it —
   // the same primitives a pad tap uses — but never enters the judging
@@ -1145,6 +1174,7 @@ export function SessionPlayer() {
     (item.process === "create" && item.createOptions && item.createOptions.length >= 2 && !createPick) ||
     (item.process === "respond" && item.listenPrompt && !listenPick);
   const listenRight = listenPick && item.listenPrompt ? listenPick === item.listenPrompt.answer : null;
+  const heardBoth = heard.a && heard.b;
   const pieceLine = whyThisPiece(item);
   needsPickRef.current = Boolean(needsPick);
 
@@ -1189,19 +1219,26 @@ export function SessionPlayer() {
             ) : item.chords[0] && instrument === "lapsteel" ? (
               <ChordDiagram shape={lapsteel} />
             ) : item.chords[0] && instrument === "guitar" ? (
-              <ChordDiagram chordId={item.chords[0]} />
+              <ChordDiagram chordId={liveChord || item.chords[0]} />
             ) : (
-              <StringRack active={null} names={inst.stringNames} onPluck={() => undefined} disabled />
+              <StringRack active={activeString} names={inst.stringNames} onPluck={() => undefined} disabled />
             )}
             <RoleTag role={item.role} process={item.process} />
             {pieceLine ? <p className="text-center text-sm text-muted">{pieceLine}</p> : null}
             <CriteriaList items={item.criteria?.length ? item.criteria : item.objectives?.length ? item.objectives : [item.subtitle]} />
             {!item.criteria?.length ? <p className="text-center text-sm text-dim">{successLine(item)}</p> : null}
-            {musicalPattern ? (
+            {isWarm && surface === "strings" ? (
+              <p className="text-center text-sm text-muted">
+                {micTimeline.slice(0, inst.stringNames.length).map((n) => inst.stringNames[n.string!]).join(" → ")}
+                {" · One pluck per beat"}
+              </p>
+            ) : musicalPattern ? (
               <p className="text-center text-sm text-muted">
                 First bar: {buildTimeline(item).filter((note) => note.bar === 0).map((note) => note.label).join(" · ")}. Follow the cue timing; keep counting through holds and rests.
               </p>
-            ) : <RhythmRead pattern={item.pattern} />}
+            ) : !isWarm && surface === "strings" && instrument !== "bass" ? (
+              <RhythmRead pattern={item.pattern} meter={beatsPerBarOf(item)} />
+            ) : null}
             <HarmonyRead symbols={item.analysis} />
             {item.process === "create" && item.createOptions ? (
               <div className="grid w-full grid-cols-2 gap-2">
@@ -1229,16 +1266,21 @@ export function SessionPlayer() {
                   </Button>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <Button variant={listenPick === "same" ? "primary" : "secondary"} onClick={() => setListenPick("same")}>
+                  <Button disabled={!heardBoth || modeling} variant={listenPick === "same" ? "primary" : "secondary"} onClick={() => setListenPick("same")}>
                     Same
                   </Button>
-                  <Button variant={listenPick === "different" ? "primary" : "secondary"} onClick={() => setListenPick("different")}>
+                  <Button disabled={!heardBoth || modeling} variant={listenPick === "different" ? "primary" : "secondary"} onClick={() => setListenPick("different")}>
                     Different
                   </Button>
                 </div>
-                {listenRight == null ? null : (
-                  <p className="text-center text-sm text-muted">
-                    {listenRight ? "That's the difference." : "They're different. Still counts."}
+                {!heardBoth ? (
+                  <p className="text-center text-sm text-muted">Play both examples before choosing.</p>
+                ) : listenRight == null ? null : (
+                  <p role="status" className="text-center text-sm text-muted">
+                    {listenRight ? "You heard it. " : "Listen again. "}
+                    {item.listenPrompt.answer === "same"
+                      ? `Both examples are ${item.listenPrompt.a}.`
+                      : `A is ${item.listenPrompt.a}. B is ${item.listenPrompt.b}.`}
                   </p>
                 )}
               </div>
@@ -1387,7 +1429,7 @@ export function SessionPlayer() {
             {surface === "pads" ? (
               <div className="space-y-2">
                 <p className="text-center text-xs text-muted">Amber outline = target pad · Solid highlight = played pad</p>
-                <DrumPads active={activeString} expected={expectedString} onHit={(i) => attempt("pluck", i)} disabled={requiresMicInput} />
+                <DrumPads active={activeString} expected={expectedPads ?? expectedString} onHit={(i) => attempt("pluck", i)} disabled={requiresMicInput} />
               </div>
             ) : null}
 
@@ -1470,7 +1512,7 @@ export function SessionPlayer() {
                   {acousticInputDescription(instrument, inst.name, micMode)} Use headphones for the click; audio stays on this device.
                 </p>
                 {micStatus === "listening" ? <MicSignalMeter level={micLevel} mode={micMode} /> : null}
-                {!visualOnly && micStatus === "listening" ? (
+                {!visualOnly && micStatus === "listening" && surface !== "voice" ? (
                   <div className="mt-3 space-y-1">
                     <div className="flex justify-between gap-2 text-xs text-muted">
                       <span>Attacks recognized</span>
@@ -1482,7 +1524,7 @@ export function SessionPlayer() {
                   </div>
                 ) : null}
                 {micStatus === "listening" ? (
-                  <p role="status" className="mt-2 text-center text-xs text-muted">Mic heard: {lastDetectedPitch ?? "waiting for an attack"} · Target: {expectedString === null ? "follow the highlighted cue" : surface === "pads" ? (["Kick", "Snare", "Hat", "Tom"][expectedString] ?? "pad") : surface === "strings" ? (inst.stringNames[expectedString] ?? "string") : `MIDI ${expectedString}`}</p>
+                  <p role="status" className="mt-2 text-center text-xs text-muted">Mic heard: {lastDetectedPitch ?? "waiting for an attack"} · Target: {expectedString === null ? "follow the highlighted cue" : surface === "pads" ? (expectedPads ?? [expectedString]).map((pad) => inst.stringNames[pad]).join(" + ") : surface === "strings" ? (inst.stringNames[expectedString] ?? "string") : `MIDI ${expectedString}`}</p>
                 ) : null}
                 {micFeedback ? (
                   <p role="status" aria-live="polite" className="mt-2 text-center text-xs leading-relaxed text-muted">
@@ -1528,7 +1570,7 @@ export function SessionPlayer() {
             >
               {flash ?? "play on the beat"}
             </p>
-            <p className="text-center text-xs text-dim">{howYouPlay(item)}</p>
+            {!requiresMicInput ? <p className="text-center text-xs text-dim">{howYouPlay(item)}</p> : null}
           </div>
         ) : null}
 
@@ -1538,12 +1580,25 @@ export function SessionPlayer() {
               {session.index + 1} / {session.plan.items.length}
             </p>
             <p className="font-display text-4xl font-semibold">
-              {visualOnly ? "Pattern complete" : itemCloseCopy(itemSummary?.stars ?? 0, lastItem)}
+              {visualOnly ? "Pattern complete" : !itemSummary?.hits ? "No matches yet" : itemCloseCopy(itemSummary.stars, lastItem)}
             </p>
             {visualOnly ? (
               <p className="text-pretty text-sm text-muted">
                 Visual-only practice is not scored. No hits, misses, or XP were recorded.
               </p>
+            ) : !itemSummary?.hits ? (
+              <>
+                <p role="status" className="text-pretty text-center text-sm text-muted">
+                  No score was saved. Check the input meter, then try one clear note on the beat.
+                </p>
+                <Button variant="secondary" className="w-full" onClick={() => {
+                  pauseSession();
+                  setCombo(0);
+                  resetItem(true);
+                }}>
+                  Try this exercise again
+                </Button>
+              </>
             ) : (
               <>
                 <p className="tabular text-muted">
@@ -1552,6 +1607,10 @@ export function SessionPlayer() {
                 {instrument === "ukulele" && micMode === "strum" ? (
                   <p className="text-pretty text-xs text-muted">
                     This score includes timing-only hits when chord pitches were unclear. Individual string clarity and strum direction are not assessed.
+                  </p>
+                ) : micMode === "strum" ? (
+                  <p className="text-pretty text-center text-xs text-muted">
+                    The score includes timing alone where the mic could not separate the pitches.
                   </p>
                 ) : null}
                 <p className="text-pretty text-sm text-muted">{refineLine(item, itemSummary?.stars ?? 0)}</p>

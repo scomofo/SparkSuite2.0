@@ -1,4 +1,5 @@
 import { isDayKey, localDayKey } from "../utils.ts";
+import { mergePracticeLogs, recordPractice, type PracticeLog } from "./activity.ts";
 import { notifyProfileChanged } from "./profile-events.ts";
 import { CURRICULUM, learningLesson, learningPath } from "./curriculum.ts";
 import { INSTRUMENTS, type InstrumentId } from "./instruments.ts";
@@ -29,6 +30,7 @@ export type LearningRecord = {
 };
 export type LearningState = {
   version: 1;
+  practiceLog: PracticeLog;
   records: Record<string, LearningRecord>;
   active: Partial<Record<InstrumentId, string>>;
   pace: "step" | "lesson";
@@ -39,6 +41,7 @@ export type LearningState = {
 };
 export const emptyLearning = (): LearningState => ({
   version: 1,
+  practiceLog: {},
   records: {},
   active: {},
   pace: "step",
@@ -62,6 +65,7 @@ export function parseLearning(text: string): LearningState {
     const raw = JSON.parse(text);
     if (!raw || raw.version !== 1) return emptyLearning();
     const next = emptyLearning();
+    next.practiceLog = mergePracticeLogs(raw.practiceLog);
     next.pace = raw.pace === "lesson" ? "lesson" : "step";
     for (const lesson of CURRICULUM) {
       const saved = raw.records?.[lesson.id];
@@ -230,6 +234,7 @@ export function updateLessonPractice(
   data: LearningState,
   id: string,
   action: PracticeAction,
+  today = localDayKey(),
 ): LearningState {
   const lesson = learningLesson(id);
   const exercise = lessonExercise(id);
@@ -320,19 +325,25 @@ export function updateLessonPractice(
       break;
   }
   return {
-    ...data,
+    ...(action.type === "attempt"
+      ? recordPractice(data, lesson.instrument, "lesson", today)
+      : data),
     focus: { ...data.focus, [lesson.instrument]: "lesson" },
     records: { ...data.records, [id]: { ...record, step, practice } },
   };
 }
 
-export function advanceLearning(data: LearningState, id: string): LearningState {
+export function advanceLearning(
+  data: LearningState,
+  id: string,
+  today = localDayKey(),
+): LearningState {
   const lesson = learningLesson(id);
   const record = data.records[id];
   if (!lesson || !record || (record.step !== 0 && record.step !== 1)) return data;
   if (record.step === 1 && lessonExercise(id)?.project) return data;
   return {
-    ...data,
+    ...(record.step === 1 ? recordPractice(data, lesson.instrument, "lesson", today) : data),
     focus: { ...data.focus, [lesson.instrument]: "lesson" },
     records: { ...data.records, [id]: { ...record, step: record.step === 0 ? 1 : 2 } },
   };
@@ -366,6 +377,16 @@ export function answerLearning(data: LearningState, id: string, answer: number):
   };
 }
 
+export function isDueReview(record: LearningRecord, today: string) {
+  return !!(
+    record.completedOn &&
+    record.completedOn < today &&
+    record.reviewOn &&
+    record.reviewOn <= today &&
+    (!record.lastReviewedOn || record.lastReviewedOn < today)
+  );
+}
+
 export function finishLearning(
   data: LearningState,
   id: string,
@@ -376,8 +397,7 @@ export function finishLearning(
   if (!lesson || record?.step !== 2 || record.answer !== lesson.answer || !isDayKey(today))
     return data;
   const first = !record.completedOn;
-  const review =
-    !first && !!record.reviewOn && record.reviewOn <= today && record.lastReviewedOn !== today;
+  const review = isDueReview(record, today);
   const independent = record.firstAnswer === lesson.answer && !record.assisted;
   const reviews = review ? (independent ? Math.min(3, record.reviews + 1) : 0) : record.reviews;
   return {
@@ -412,18 +432,36 @@ export function learningSummary(
   const due = lessons
     .filter((lesson) => {
       const record = data.records[lesson.id];
-      return !!record?.completedOn && !!record.reviewOn && record.reviewOn <= today;
+      return record && isDueReview(record, today);
     })
     .sort((a, b) => data.records[a.id].reviewOn!.localeCompare(data.records[b.id].reviewOn!));
+  // Keep the review due even after help. After a recall session, offer
+  // something new on the next visit, however many days apart those visits are.
+  const last = currentId && data.records[currentId];
+  const reviewedLast = !!(
+    last &&
+    last.completedOn &&
+    last.lastReviewedOn &&
+    last.lastReviewedOn > last.completedOn &&
+    last.lastReviewedOn <= today
+  );
+  const justCompleted = !!(
+    last &&
+    last.completedOn &&
+    last.completedOn >= addDays(today, -1) &&
+    last.completedOn <= today
+  );
+  const review = reviewedLast && next ? undefined : due[0];
   return {
     lessons,
     active,
     next,
     due,
+    reviewedLast,
+    justCompleted,
     completed: lessons.filter((lesson) => data.records[lesson.id]?.completedOn).length,
-    // Resume first, then offer one review. New material always remains available.
-    recommended: active ?? due[0] ?? next ?? start,
-    reason: active ? "resume" : due.length ? "review" : next ? "new" : "explore",
+    recommended: active ?? review ?? next ?? start,
+    reason: active ? "resume" : review ? "review" : next ? "new" : "explore",
   };
 }
 
